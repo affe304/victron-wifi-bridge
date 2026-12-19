@@ -1,51 +1,50 @@
 #include "net_update.h"
 
-#include "fw_version.h"
-
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
+#include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
 
 #include <mutex>
 
+#include "fw_version.h"
 #include "github_roots.h"
+
+// A TLS connection to GitHub needs about 45 kB of memory in one piece. With Bluetooth running the C3
+// does not have that, and switching Bluetooth off and on while running is not reliable. So GitHub is
+// only contacted right after a start, before Bluetooth is switched on: at every start, and when the
+// user asks (the bridge restarts to do it).
 
 namespace netupd {
 
 static const char* DOWNLOAD = "https://github.com/" GH_REPO "/releases/latest/download/";
 static const uint32_t PROBE_OK_MS = 5 * 60000, PROBE_FAIL_MS = 60000;
-static const uint32_t VERSION_EVERY_MS = 6 * 3600000UL, VERSION_RETRY_MS = 10 * 60000;
+enum : uint8_t { MODE_NORMAL = 0, MODE_CHECK = 1, MODE_INSTALL = 2 };
 
-enum : uint32_t { DO_PROBE = 1, DO_VERSION = 2, DO_INSTALL = 4 };
-enum State { IDLE, CHECKING, DOWNLOADING, DONE, FAILED };
-static const char* STATE_NAME[] = {"idle", "checking", "downloading", "done", "failed"};
-
-static std::mutex lock;  // guards everything below; the work runs in its own task
+static std::mutex lock;  // the internet probe runs in its own task
 static TaskHandle_t task = nullptr;
-static uint32_t want = 0;
 static int inet = -1;  // -1 not known yet, 0 no, 1 yes
 static String latest, error;
-static uint32_t checkedAt = 0, probedAt = 0, versionTriedAt = 0;
-static State state = IDLE;
-static int percent = 0;
-static bool wasSta = false;
+static uint32_t checkedAt = 0, probedAt = 0;
+static bool checked = false, wasSta = false;
+static uint8_t requested = MODE_NORMAL;
+static uint32_t requestedAt = 0;
 
-static void setState(State s, const String& e = "") {
-  std::lock_guard<std::mutex> g(lock);
-  state = s;
-  if (s == FAILED) error = e;
-  if (s == CHECKING || s == DOWNLOADING) error = "";
+static uint8_t readMode() {
+  Preferences p;
+  p.begin("netupd", false);
+  uint8_t m = p.getUChar("mode", MODE_NORMAL);
+  if (m != MODE_NORMAL) p.putUChar("mode", MODE_NORMAL);  // once only, so a failure cannot loop
+  p.end();
+  return m;
 }
 
-static void probe() {
-  // DNS and a TCP connection to GitHub: proves internet without TLS (cheap, no BLE pause)
-  NetworkClient c;
-  bool ok = c.connect("github.com", 443, 4000) == 1;
-  c.stop();
-  std::lock_guard<std::mutex> g(lock);
-  inet = ok;
-  probedAt = millis();
+static void writeMode(uint8_t m) {
+  Preferences p;
+  p.begin("netupd", false);
+  p.putUChar("mode", m);
+  p.end();
 }
 
 static bool open(HTTPClient& http, NetworkClientSecure& tls, const String& url, String& err) {
@@ -62,70 +61,46 @@ static bool open(HTTPClient& http, NetworkClientSecure& tls, const String& url, 
   }
   int code = http.GET();
   if (code == 200) return true;
-  if (code < 0) {
+  if (code == 404) {
+    err = "No release found on GitHub";
+  } else if (code < 0) {
     char tlsErr[100] = "";
     tls.lastError(tlsErr, sizeof(tlsErr));
-    err = "No contact with GitHub (" + HTTPClient::errorToString(code) + (tlsErr[0] ? String(", ") + tlsErr : String("")) +
-          ", free memory " + String(ESP.getMaxAllocHeap() / 1024) + " kB)";
+    err = "No contact with GitHub (" + HTTPClient::errorToString(code) + (tlsErr[0] ? String(", ") + tlsErr : String("")) + ")";
   } else {
     err = "GitHub answered " + String(code);
   }
-  if (code == 404) err = "No release found on GitHub";
   http.end();
   return false;
 }
 
-static volatile bool bleOff = false;
-void bleIsOff(bool off) { bleOff = off; }
-
-// A TLS connection needs about 45 kB in one piece, which the C3 only has with BLE switched off.
-// loop() switches it off when it sees the state, and on again afterwards.
-static void holdBle() {
-  for (int i = 0; i < 60 && !bleOff; i++) vTaskDelay(pdMS_TO_TICKS(50));
-  vTaskDelay(pdMS_TO_TICKS(100));
-}
-
-static void fetchVersion() {
-  setState(CHECKING);
-  holdBle();
+static bool fetchVersion(String& v, String& err) {
   NetworkClientSecure tls;
   HTTPClient http;
-  String err, v;
-  if (open(http, tls, String(DOWNLOAD) + "version.txt", err)) {
-    v = http.getString();
-    http.end();
-    v.trim();
-    bool good = v.length() > 0 && v.length() < 24;
-    for (char c : v) good = good && (isalnum((unsigned char)c) || c == '.' || c == '-');
-    if (!good) err = "The version file on GitHub is not valid";
-  }
-  if (err.length()) return setState(FAILED, err);
-  std::lock_guard<std::mutex> g(lock);
-  latest = v;
-  checkedAt = millis();
-  inet = 1;
-  state = IDLE;
+  if (!open(http, tls, String(DOWNLOAD) + "version.txt", err)) return false;
+  v = http.getString();
+  http.end();
+  v.trim();
+  bool good = v.length() > 0 && v.length() < 24;
+  for (char c : v) good = good && (isalnum((unsigned char)c) || c == '.' || c == '-');
+  if (!good) err = "The version file on GitHub is not valid";
+  return good;
 }
 
-static void doInstall() {
-  setState(DOWNLOADING);
-  {
-    std::lock_guard<std::mutex> g(lock);
-    percent = 0;
-  }
-  holdBle();
+static bool download(String& err) {
   NetworkClientSecure tls;
   HTTPClient http;
-  String err;
-  if (!open(http, tls, String(DOWNLOAD) + "victron-bridge-" BOARD_ID "-update.bin", err)) return setState(FAILED, err);
+  if (!open(http, tls, String(DOWNLOAD) + "victron-bridge-" BOARD_ID "-update.bin", err)) return false;
   int total = http.getSize();
   if (total <= 0) {
     http.end();
-    return setState(FAILED, "GitHub did not give the file size");
+    err = "GitHub did not give the file size";
+    return false;
   }
   if (!Update.begin(total)) {
     http.end();
-    return setState(FAILED, "The update does not fit: " + String(Update.errorString()));
+    err = "The update does not fit: " + String(Update.errorString());
+    return false;
   }
   NetworkClient* in = http.getStreamPtr();
   static uint8_t buf[2048];
@@ -134,7 +109,7 @@ static void doInstall() {
   while (done < total && http.connected() && millis() - lastData < 20000) {
     size_t n = in->available();
     if (!n) {
-      vTaskDelay(pdMS_TO_TICKS(5));
+      delay(5);
       continue;
     }
     n = in->readBytes(buf, min(n, sizeof(buf)));
@@ -142,113 +117,118 @@ static void doInstall() {
     if (Update.write(buf, n) != n) break;
     done += n;
     lastData = millis();
-    std::lock_guard<std::mutex> g(lock);
-    percent = (int)(100LL * done / total);
   }
   http.end();
   if (done != total || !Update.end(true)) {
-    String e = Update.hasError() ? String(Update.errorString()) : "the download stopped at " + String(done * 100LL / total) + " %";
+    err = "Could not install: " + (Update.hasError() ? String(Update.errorString())
+                                                     : "the download stopped at " + String(done * 100LL / total) + " %");
     Update.abort();
-    return setState(FAILED, "Could not install: " + e);
+    return false;
   }
-  setState(DONE);
+  return true;
 }
 
-static void run(void*) {
-  while (true) {
-    uint32_t w;
-    {
-      std::lock_guard<std::mutex> g(lock);
-      w = want;
-      want = 0;
-      if (!w) {
-        task = nullptr;
-        break;
-      }
+void atStart(uint32_t waitMs) {
+  uint8_t mode = readMode();
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < waitMs) delay(100);
+  if (WiFi.status() != WL_CONNECTED) {
+    if (mode != MODE_NORMAL) error = "The bridge could not connect to the WiFi network.";
+    return;
+  }
+  Serial.printf("GitHub: looking for a newer version (free memory %u kB)\n", (unsigned)(ESP.getMaxAllocHeap() / 1024));
+  String v, err;
+  bool ok = fetchVersion(v, err);
+  {
+    std::lock_guard<std::mutex> g(lock);
+    probedAt = millis();
+    wasSta = true;
+    if (ok) {
+      latest = v;
+      checked = true;
+      checkedAt = millis();
+      inet = 1;
+    } else {
+      error = err;
     }
-    if (w & DO_PROBE) probe();
-    if (w & DO_INSTALL) {
-      doInstall();
-      continue;
-    }
-    if (w & DO_VERSION) fetchVersion();
+  }
+  Serial.printf("GitHub: %s\n", ok ? ("latest is " + v).c_str() : err.c_str());
+  if (mode != MODE_INSTALL || !ok) return;
+  if (compareVersions(v.c_str(), FW_VERSION) <= 0) {
+    error = "There is no newer version on GitHub.";
+    return;
+  }
+  Serial.printf("GitHub: installing %s\n", v.c_str());
+  if (download(err)) {
+    Serial.println("GitHub: installed, restarting");
+    delay(300);
+    ESP.restart();
+  }
+  error = err;
+  Serial.printf("GitHub: %s\n", err.c_str());
+}
+
+static void probe(void*) {
+  // DNS and a TCP connection to GitHub: proves internet with little memory
+  NetworkClient c;
+  bool ok = c.connect("github.com", 443, 4000) == 1;
+  c.stop();
+  {
+    std::lock_guard<std::mutex> g(lock);
+    inet = ok;
+    probedAt = millis();
+    task = nullptr;
   }
   vTaskDelete(nullptr);
 }
 
-static void ask(uint32_t what) {
-  std::lock_guard<std::mutex> g(lock);
-  if (state == DOWNLOADING || state == DONE) return;
-  want |= what;
-  if (!task && xTaskCreate(run, "netupd", 10240, nullptr, 1, &task) != pdPASS) task = nullptr;
-}
-
 void service(bool sta) {
   uint32_t now = millis();
-  uint32_t a = 0;
-  {
-    std::lock_guard<std::mutex> g(lock);
-    if (!sta) {
-      if (wasSta || inet != 0) inet = 0;  // only our own network: certainly no internet
-      wasSta = false;
-      return;
-    }
-    if (!wasSta) {  // just connected: find out now
-      wasSta = true;
-      inet = -1;
-      probedAt = 0;
-    }
-    if (task || state == DOWNLOADING || state == DONE) return;
-    if (!probedAt || now - probedAt > (inet == 1 ? PROBE_OK_MS : PROBE_FAIL_MS)) {
-      probedAt = now ? now : 1;
-      a |= DO_PROBE;
-    }
-    if (inet == 1 && (!checkedAt || now - checkedAt > VERSION_EVERY_MS) &&
-        (!versionTriedAt || now - versionTriedAt > VERSION_RETRY_MS)) {
-      versionTriedAt = now ? now : 1;
-      a |= DO_VERSION;
-    }
+  std::lock_guard<std::mutex> g(lock);
+  if (requested && now - requestedAt > 800) {  // after the web page got its answer
+    writeMode(requested);
+    ESP.restart();
   }
-  if (a) ask(a);
+  if (!sta) {
+    inet = 0;  // only our own network: certainly no internet
+    wasSta = false;
+    return;
+  }
+  if (!wasSta) {
+    wasSta = true;
+    inet = -1;
+    probedAt = 0;
+  }
+  if (task) return;
+  if (!probedAt || now - probedAt > (inet == 1 ? PROBE_OK_MS : PROBE_FAIL_MS)) {
+    probedAt = now ? now : 1;
+    if (xTaskCreate(probe, "inet", 4096, nullptr, 1, &task) != pdPASS) task = nullptr;
+  }
 }
 
 void checkNow() {
-  {
-    std::lock_guard<std::mutex> g(lock);
-    versionTriedAt = millis();
-  }
-  ask(DO_PROBE | DO_VERSION);
+  std::lock_guard<std::mutex> g(lock);
+  requested = MODE_CHECK;
+  requestedAt = millis();
 }
 
 bool install() {
-  {
-    std::lock_guard<std::mutex> g(lock);
-    if (latest.isEmpty() || compareVersions(latest.c_str(), FW_VERSION) <= 0) return false;
-  }
-  ask(DO_INSTALL);
+  std::lock_guard<std::mutex> g(lock);
+  if (latest.isEmpty() || compareVersions(latest.c_str(), FW_VERSION) <= 0) return false;
+  requested = MODE_INSTALL;
+  requestedAt = millis();
   return true;
-}
-
-bool bleHold() {
-  std::lock_guard<std::mutex> g(lock);
-  return state == CHECKING || state == DOWNLOADING || state == DONE;
-}
-
-bool restartNeeded() {
-  std::lock_guard<std::mutex> g(lock);
-  return state == DONE;
 }
 
 void json(JsonObject o) {
   std::lock_guard<std::mutex> g(lock);
   if (inet >= 0) o["inet"] = inet == 1;
-  if (latest.length()) {
+  if (checked) {
     o["latest"] = latest;
     o["newer"] = compareVersions(latest.c_str(), FW_VERSION) > 0;
     o["checked"] = (millis() - checkedAt) / 1000;
   }
-  o["st"] = STATE_NAME[state];
-  if (state == DOWNLOADING) o["pct"] = percent;
+  o["st"] = requested == MODE_INSTALL ? "installing" : requested == MODE_CHECK ? "checking" : "idle";
   if (error.length()) o["err"] = error;
   o["repo"] = GH_REPO;
   o["board"] = BOARD_ID;

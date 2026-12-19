@@ -96,9 +96,11 @@ const SV={
 'Version {0} is available. Install it under Settings, Update the bridge.':'Version {0} finns. Installera den under Inställningar, Uppdatera bryggan.',
 'Version {0} is available on GitHub.':'Version {0} finns på GitHub.','This is the latest version.':'Det här är den senaste versionen.',
 'Checked {0} ago.':'Kontrollerat för {0} sedan.','{0} min':'{0} min','{0} h':'{0} tim','less than a minute':'mindre än en minut',
-'Checking GitHub …':'Kontrollerar GitHub …','Downloading and installing … {0} %':'Laddar ner och installerar … {0} %',
+'The bridge restarts and checks GitHub. It takes about 20 seconds.':'Bryggan startar om och kollar GitHub. Det tar ungefär 20 sekunder.',
+'The bridge restarts, downloads and installs. It takes about a minute.':'Bryggan startar om, laddar ner och installerar. Det tar ungefär en minut.',
+'There is no newer version on GitHub.':'Det finns ingen nyare version på GitHub.','The bridge could not connect to the WiFi network.':'Bryggan kunde inte ansluta till WiFi-nätet.',
 'The bridge has no internet, so it cannot fetch updates. It needs a WiFi network with internet; its own network has none.':'Bryggan har inget internet och kan därför inte hämta uppdateringar. Den behöver ett WiFi med internet; dess eget nät har inget.',
-'Not checked yet.':'Inte kontrollerat än.','Installed. The bridge restarts …':'Installerad. Bryggan startar om …',
+'Not checked yet.':'Inte kontrollerat än.',
 'The bridge is not connected to a network with internet.':'Bryggan är inte ansluten till ett nät med internet.','No newer version is known. Check for updates first.':'Ingen nyare version är känd. Sök efter uppdatering först.',
 'No release found on GitHub':'Hittade ingen version på GitHub','The version file on GitHub is not valid':'Versionsfilen på GitHub är ogiltig','GitHub did not give the file size':'GitHub gav ingen filstorlek','Close':'Stäng','Delete':'Ta bort','Really delete':'Ta bort på riktigt',
 'Off':'Av','Low power':'Låg effekt','Fault':'Fel','Storage':'Lagring','Equalize':'Utjämning','On':'På','Power supply':'Strömförsörjning','External control':'Extern styrning','State {0}':'Läge {0}','No values':'Inga värden',
@@ -179,12 +181,12 @@ function draw(){const s=S,w=s.wifi,c=s.cerbo,ok=s.dev.filter(x=>x.age!=null&&x.a
  $('near').innerHTML=s.near.sort((a,b)=>b.rssi-a.rssi).map(x=>`<div class="item"><div><b>${esc(x.name||T(x.type||'Victron device'))}</b><br><span class="dim">${esc([x.name?T(x.type||''):'',x.mac,x.rssi+' dBm'].filter(y=>y).join(' · '))}</span>${x.readout?x.supported?'':`<br><span class="dim">${T('The type cannot be shown on the Cerbo')}</span>`:`<br><span class="warn" style="font-size:14px">${T('Instant readout is off')}</span>`}</div>${x.readout&&!x.supported?'':`<button data-a="${esc(x.mac)}">${T('Add')}</button>`}</div>`).join('')+`<div class="item"><span class="dim">${s.near.length?T('Missing a device?'):T('Looking for Victron devices …')}</span><button data-a="">${T('Type it in')}</button></div>`;
  $('fw').textContent=T('Installed version: {0}',s.fw)+(c.drv?T('. Driver on the Cerbo: {0}',c.drv):'')+(c.venus?T('. Venus OS: {0}',c.venus):'')}
 function ago(t){return t<60?T('less than a minute'):t<5400?T('{0} min',Math.round(t/60)):T('{0} h',Math.round(t/3600))}
-function drawUpd(){const ne=S.net||{},st=ne.st,busy=st=='checking'||st=='downloading'||st=='done';
- const[k,t]=st=='downloading'?['ok',T('Downloading and installing … {0} %',ne.pct||0)]:st=='done'?['ok',T('Installed. The bridge restarts …')]:st=='checking'?['dim',T('Checking GitHub …')]
+function drawUpd(){const ne=S.net||{},st=ne.st,busy=st=='checking'||st=='installing';
+ const[k,t]=st=='installing'?['ok',T('The bridge restarts, downloads and installs. It takes about a minute.')]:st=='checking'?['dim',T('The bridge restarts and checks GitHub. It takes about 20 seconds.')]
   :ne.inet===false?['warn',T('The bridge has no internet, so it cannot fetch updates. It needs a WiFi network with internet; its own network has none.')]
   :ne.latest?[ne.newer?'ok':'dim',(ne.newer?T('Version {0} is available on GitHub.',ne.latest):T('This is the latest version.'))+' '+T('Checked {0} ago.',ago(ne.checked))]:['dim',T('Not checked yet.')];
  $('upNet').className=k;$('upNet').textContent=t;$('uNet').hidden=!ne.newer||busy;$('uNet').textContent=T('Install {0}',ne.latest||'');$('uCheck').disabled=busy||ne.inet===false;
- if(st=='failed'&&ne.err)$('nuErr').textContent=T(ne.err);else if(busy)$('nuErr').textContent=''}
+ $('nuErr').textContent=ne.err&&!busy?T(ne.err):''}
 function drawPgn(){const b=S.n2k,P=b.pgn||[];
  $('pgns').innerHTML=P.map(p=>{const who=S.dev.filter(x=>x.age!=null&&x.age<60&&!x.wrongKey&&(x.pgn||[]).includes(p.p)).map(x=>(x.name||x.product||x.mac)+(b.on?' ('+T('instance {0}',x.inst)+')':'')).join(', '),live=b.on&&who&&p.age!=null&&p.age<15;
   const[k,t]=live?['ok',T('Sending now from {0}',who)]:who?b.on?['warn',T('Waiting for the network. Has values from {0}',who)]:['dim',T('Would be sent from {0}',who)]:['dim',T('None of your devices give these values right now')];

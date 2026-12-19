@@ -731,7 +731,7 @@ static bool updateAllowed = false;
 static void handleUpdateChunk() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updateAllowed = server.header("X-Brygga") == "1" && !netupd::bleHold();
+    updateAllowed = server.header("X-Brygga") == "1";
     if (updateAllowed) {
       if (bleUp) NimBLEDevice::getScan()->stop();
       Update.begin(UPDATE_SIZE_UNKNOWN);
@@ -879,10 +879,11 @@ void setup() {
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     staRetryAt = millis();
   }
+  setupWeb();
+  if (wifiSsid.length()) netupd::atStart(12000);  // GitHub needs the memory Bluetooth takes
   NimBLEDevice::init("");
   bleUp = true;
   startScan();
-  setupWeb();
   if (n2kOn) startN2k();
   Serial.printf("\nVictron WiFi Bridge %s, %u devices\n", FW_VERSION, (unsigned)devices.size());
 }
@@ -906,20 +907,6 @@ void loop() {
   serviceDevices();
   serviceN2k();
   netupd::service(WiFi.status() == WL_CONNECTED);
-  if (netupd::restartNeeded() && !restartAt) restartAt = now + 1500;
-  if (netupd::bleHold()) {
-    if (bleUp) {
-      NimBLEDevice::getScan()->stop();
-      NimBLEDevice::deinit(true);
-      bleUp = false;
-    }
-    netupd::bleIsOff(true);
-  } else if (!bleUp) {
-    netupd::bleIsOff(false);
-    NimBLEDevice::init("");
-    bleUp = true;
-    startScan();
-  }
 
   static uint32_t scanCheck = 0;
   if (now - scanCheck > 5000) {

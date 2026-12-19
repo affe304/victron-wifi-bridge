@@ -14,13 +14,13 @@
 
 namespace netupd {
 
+// Call in setup() after WiFi.begin() and before Bluetooth starts: waits up to waitMs for the WiFi,
+// asks GitHub for the latest version and installs it if the user asked for that (then restarts)
+void atStart(uint32_t waitMs);
 // Call from loop(). sta: connected to a WiFi network (not only our own)
 void service(bool sta);
-void checkNow();             // internet and latest version, as soon as possible
-bool install();              // false if no newer version is known
-bool bleHold();              // BLE must be switched off (TLS needs its memory)
-void bleIsOff(bool off);     // loop() tells when BLE is off, so the work can start
-bool restartNeeded();        // a new version is written; restart
+void checkNow();             // restarts the bridge to ask GitHub (before Bluetooth starts)
+bool install();              // restarts to install; false if no newer version is known
 void json(JsonObject o);     // for /api/status
 
 }  // namespace netupd

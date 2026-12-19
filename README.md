@@ -58,12 +58,13 @@ Från version 1.3.3 är bryggans sida på engelska. Uppe till höger kan du väl
 i telefonen eller datorn.
 
 **Uppdatering från GitHub (från version 1.3.4).** När bryggan är ansluten till ett WiFi med internet
-kollar den själv var sjätte timme om det finns en nyare version på
+kollar den vid varje start om det finns en nyare version på
 https://github.com/affe304/victron-wifi-bridge/releases. Finns det en står det överst på sidan, och under
 Inställningar, Uppdatera bryggan, kommer knappen Installera. Där finns också Sök efter uppdatering.
 Under WiFi högst upp visar sidan om bryggan har internet. Bryggans eget nät `Victron-Bridge` har aldrig
-internet. Medan bryggan hämtar från GitHub är Bluetooth avstängt några sekunder, eftersom C3:an annars
-inte har minne nog för den krypterade anslutningen.
+internet. Bryggan pratar bara med GitHub direkt efter en start, innan Bluetooth slås på, eftersom C3:an
+annars inte har minne nog för den krypterade anslutningen. Sök efter uppdatering och Installera startar
+därför om bryggan.
 
 Varje gång en ny version läggs i repot bygger GitHub Actions den och lägger upp filerna som en release:
 `victron-bridge-<kort>-update.bin` (det bryggan hämtar), `victron-bridge-<kort>-full.bin` (för ett nytt
