@@ -29,8 +29,11 @@ public:
     if (s.state == TWAI_STATE_BUS_OFF) { twai_initiate_recovery(); recoveries++; }
     else if (s.state == TWAI_STATE_STOPPED) twai_start();
     rxMissed = s.rx_missed_count; txFailed = s.tx_failed_count;
+    state = s.state; txErrors = s.tx_error_counter; rxErrors = s.rx_error_counter;
+    busErrors = s.bus_error_count; waiting = s.msgs_to_tx; arbLost = s.arb_lost_count;
   }
-  uint32_t recoveries = 0, rxMissed = 0, txFailed = 0;
+  uint32_t recoveries = 0, rxMissed = 0, txFailed = 0, txErrors = 0, rxErrors = 0, busErrors = 0, waiting = 0, arbLost = 0;
+  int state = -1;  // twai_state_t: 0 stopped, 1 running, 2 bus off, 3 recovering
 
 protected:
   bool CANSendFrame(unsigned long id, unsigned char len, const unsigned char *buf, bool /*wait_sent*/) override {

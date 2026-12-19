@@ -488,6 +488,17 @@ static void handleStatus() {
   b["rx"] = CAN_RX;
   b["sent"] = n2kSent;
   b["heard"] = n2kHeardAt && now - n2kHeardAt < 30000;
+  if (n2kOn) {  // the CAN controller's own view, for finding wiring faults
+    JsonObject c = b["can"].to<JsonObject>();
+    c["state"] = n2kBus.state;
+    c["txErr"] = n2kBus.txErrors;
+    c["rxErr"] = n2kBus.rxErrors;
+    c["busErr"] = n2kBus.busErrors;
+    c["waiting"] = n2kBus.waiting;
+    c["txFailed"] = n2kBus.txFailed;
+    c["recoveries"] = n2kBus.recoveries;
+    c["addr"] = n2kBus.GetN2kSource();
+  }
   b["next"] = freeInstance();
   JsonArray pg = b["pgn"].to<JsonArray>();
   for (int i = 0; i < n2k::PGN_COUNT; i++) {
