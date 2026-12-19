@@ -40,12 +40,12 @@ jobs:
           mkdir -p out
           echo "$V" > out/version.txt
           BA=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -1)
-          ET=~/.platformio/packages/tool-esptoolpy/esptool.py
+          pip install -q esptool
           for b in esp32 esp32s3 esp32c3; do
             d=firmware/.pio/build/$b
             cp $d/firmware.bin out/victron-bridge-$b-update.bin
             if [ $b = esp32 ]; then boot=0x1000; else boot=0x0; fi
-            python3 $ET --chip $b merge_bin -o out/victron-bridge-$b-full.bin --flash_mode dio --flash_size 4MB \
+            python3 -m esptool --chip $b merge-bin -o out/victron-bridge-$b-full.bin --flash-mode dio --flash-size 4MB \
               $boot $d/bootloader.bin 0x8000 $d/partitions.bin 0xe000 $BA 0x10000 $d/firmware.bin
           done
           sh cerbo/build.sh "$PWD/tmp-new" && (cd tmp-new && zip -q ../out/cerbo-new.zip venus-data.tar.gz venus-runtime.tar.gz)
