@@ -110,7 +110,14 @@ public:
     if (off && MODULE_CAN->MOD.B.RM) { MODULE_CAN->MOD.B.RM = 0; recoveries++; }
     txOk = TxOkCount; busErrors = BusErrCount; arbAlerts = ArbLostCount;
     waiting = TxQueue ? uxQueueMessagesWaiting(TxQueue) : 0;
+    // The original driver only sends the next frame from the "sent" interrupt. A frame lost to
+    // a bus-off never gives one, so the queue would stand still: start it again here.
+    if (!off && waiting && MODULE_CAN->SR.B.TBS) {
+      tCANFrame f;
+      if (xQueueReceive(TxQueue, &f, 0) == pdTRUE) { CAN_send_frame(f); kicks++; }
+    }
   }
+  uint32_t kicks = 0;
   uint32_t recoveries = 0, rxMissed = 0, txFailed = 0, txErrors = 0, rxErrors = 0, busErrors = 0, waiting = 0, arbAlerts = 0, txOk = 0;
   int state = -1;
 private:

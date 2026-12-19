@@ -527,6 +527,9 @@ static void handleStatus() {
     c["recoveries"] = n2kBus.recoveries;
     c["addr"] = n2kBus.GetN2kSource();
     c["txOk"] = n2kBus.txOk;
+#if defined(N2K_ESP32_REG)
+    c["kicks"] = n2kBus.kicks;
+#endif
     c["arb"] = n2kBus.arbAlerts;
     c["timing"] = n2kBus.timing;
     c["lom"] = n2kBus.listenOnly();
