@@ -1,0 +1,6 @@
+.pio/
+__pycache__/
+*.pyc
+out/
+tmp-new/
+tmp-dcdc/

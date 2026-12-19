@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Victron WiFi Bridge</title>
+<style>
+:root{--bg:#eef1f3;--card:#fff;--ink:#14222e;--dim:#5a6b78;--line:#d7dee3;--act:#0b5d7a;--ok:#1c7c54;--warn:#a65f00;--bad:#b3342b;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f181f;--card:#18242d;--ink:#e6edf1;--dim:#93a5b1;--line:#2a3a45;--act:#62b6d3;--ok:#58c393;--warn:#e0a04a;--bad:#ef8077}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px 16px 48px}
+h1{font-size:20px;margin:4px 0 14px}h2{font-size:16px;margin:28px 0 8px}
+p{margin:6px 0}.dim{color:var(--dim);font-size:14px}
+.chain{display:grid;grid-template-columns:1fr 1fr 1fr;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.chain div{padding:12px;min-width:0}.chain div+div{border-left:1px solid var(--line)}
+.chain b{display:block;font-size:14px}.chain span{display:block;font-size:13px;overflow-wrap:anywhere}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.item{padding:12px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+.item+.item{border-top:1px solid var(--line)}.item>div{min-width:0}
+.item b{overflow-wrap:anywhere}.val{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0}
+.empty{padding:14px 12px}.shot{padding:12px}.shot p{margin:2px 0 12px}.shot.over{outline:3px dashed var(--act);outline-offset:-3px}
+#rows>div{border-top:1px solid var(--line);padding:12px 0}#rows label{margin-top:8px}.key{overflow-wrap:anywhere;font-size:14px}
+button{font:inherit;border:1px solid var(--act);background:transparent;color:var(--act);border-radius:8px;padding:9px 14px;min-height:42px;cursor:pointer;white-space:nowrap}
+button.main{background:var(--act);color:var(--card)}button.del{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+label{display:block;font-size:14px;margin-top:12px}
+input,select{font:inherit;width:100%;padding:10px;margin-top:4px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:44px}
+.chk{display:flex;align-items:center;gap:10px;font-size:16px}.chk input{width:22px;min-height:22px;height:22px;margin:0;flex:none}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.row{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}
+details{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:10px}
+summary{padding:13px 12px;cursor:pointer;font-weight:600}details>div{padding:0 12px 14px}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(440px,calc(100vw - 24px));padding:18px}
+dialog::backdrop{background:#0008}dialog h2{margin:0 0 4px}
+ol{padding-left:20px;margin:6px 0;font-size:14px;color:var(--dim)}
+.err{color:var(--bad);font-size:14px;min-height:21px;margin:10px 0 0}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px}.top select{width:auto;min-height:38px;padding:6px 8px;margin:0;font-size:14px}
+</style></head><body><main>
+<div class="top"><h1>Victron WiFi Bridge</h1><select id="lang" aria-label="Language / Språk"><option value="en">English</option><option value="sv">Svenska</option></select></div>
+<div class="chain" aria-live="polite"><div><b data-t="Devices"></b><span id="cDev">–</span></div><div><b>WiFi</b><span id="cWifi">–</span><span id="cNet"></span></div><div><b>Cerbo</b><span id="cGx">–</span></div></div>
+<p class="dim" id="hint"></p>
+<h2 data-t="Sent to the Cerbo"></h2><div class="box" id="mine"></div>
+<h2 data-t="Can be sent on NMEA 2000"></h2><div class="box" id="pgns"></div><p class="dim" id="pgnNote"></p>
+<h2 data-t="Add devices"></h2>
+<div class="box shot" id="drop"><div><b data-t="From screenshot"></b><p class="dim" data-t="Open the device in VictronConnect, go to Product info and tap Show next to Instant readout. Take a screenshot of the box with the MAC address and key. You can choose several pictures."></p></div><button class="main" id="pick" data-t="Choose screenshots"></button><input id="imgs" type="file" accept="image/*" multiple hidden></div>
+<h2 data-t="Victron nearby"></h2><div class="box" id="near"></div>
+<h2 data-t="Settings"></h2>
+<details id="wBox"><summary>WiFi</summary><div>
+<p class="dim" data-t="The bridge and the Cerbo must be on the same network."></p>
+<label><span data-t="Network"></span><select id="ssid"></select></label>
+<label id="otherBox" hidden><span data-t="Network name"></span><input id="other" maxlength="32" autocapitalize="none" autocomplete="off"></label>
+<label><span data-t="Password"></span><input id="pass" type="password" maxlength="63" autocomplete="off"></label>
+<p class="err" id="wErr"></p>
+<div class="row"><button class="main" id="wSave" data-t="Connect"></button><button id="wScan" data-t="Search again"></button></div></div></details>
+<details><summary>Cerbo</summary><div>
+<p class="dim" data-t="The bridge finds the Cerbo by itself. Only type the IP address here if it does not."></p>
+<label><span data-t="Cerbo IP address"></span><input id="gx" class="mono" inputmode="decimal" data-tp="Find automatically"></label>
+<p class="err" id="gErr"></p><div class="row"><button class="main" id="gSave" data-t="Save"></button></div></div></details>
+<details><summary>NMEA 2000</summary><div>
+<p class="dim"><span data-t="Also sends the values to the boat's plotter. Needs a CAN board (SN65HVD230) on the ESP:"></span> <span class="mono" id="pins"></span>, 3V3 <span data-t="and"></span> GND.</p>
+<label class="chk"><input type="checkbox" id="nOn"> <span data-t="Send on NMEA 2000"></span></label>
+<p class="dim" id="nSt"></p><p class="err" id="nErr"></p><div class="row"><button class="main" id="nSave" data-t="Save"></button></div></div></details>
+<details><summary data-t="Update the bridge"></summary><div>
+<p class="dim" id="fw"></p><p id="upNet" style="font-size:14px"></p>
+<p class="err" id="nuErr"></p><div class="row"><button class="main" id="uNet" hidden></button><button id="uCheck" data-t="Check for update"></button></div>
+<p class="dim" style="margin-top:18px" data-t="Or install from a file:"></p><label><span data-t="Update file (.bin)"></span><input id="bin" type="file" accept=".bin"></label>
+<p class="err" id="uErr"></p><div class="row"><button id="uGo" data-t="Install"></button></div></div></details>
+</main>
+<dialog id="dlg"><h2 id="dTitle"></h2><p class="dim mono" id="dMac"></p>
+<label id="dMacBox" hidden><span data-t="MAC address"></span><input id="dMacIn" class="mono" autocomplete="off"></label>
+<label><span data-t="Name on the Cerbo"></span><input id="dName" maxlength="32" autocomplete="off"></label>
+<label id="dInstBox"><span data-t="Instance on NMEA 2000"></span><input id="dInst" inputmode="numeric" maxlength="3" autocomplete="off"></label>
+<label><span id="dKeyL"></span><input id="dKey" class="mono" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<ol><li data-t="Open the device in VictronConnect."></li><li data-t="Tap the cog, then ⋮ and Product info."></li><li data-t="Turn on Instant readout via Bluetooth."></li><li data-t="Tap Show and copy the encryption key."></li></ol>
+<p class="err" id="dErr"></p>
+<div class="row"><button class="main" id="dSave" data-t="Save"></button><button id="dNo" data-t="Cancel"></button><button class="del" id="dDel"></button></div></dialog>
+<dialog id="sh"><h2 data-t="From screenshot"></h2><div id="rows"></div>
+<p class="err" id="sErr"></p><div class="row"><button class="main" id="sSave"></button><button id="sNo" data-t="Close"></button></div></dialog>
+<script>/*OCR*/
+
+const $=i=>document.getElementById(i);let S=null,cur=null,delSure=false;
+const SV={
+'Devices':'Enheter','Sent to the Cerbo':'Skickas till Cerbon','Can be sent on NMEA 2000':'Kan skickas på NMEA 2000','Add devices':'Lägg till enheter','From screenshot':'Från skärmdump',
+'Open the device in VictronConnect, go to Product info and tap Show next to Instant readout. Take a screenshot of the box with the MAC address and key. You can choose several pictures.':'Öppna enheten i VictronConnect, gå till Produktinfo och tryck på Visa vid Instant readout. Ta en skärmdump av rutan med MAC-adress och nyckel. Du kan välja flera bilder.',
+'Choose screenshots':'Välj skärmdumpar','Victron nearby':'Victron i närheten','Settings':'Inställningar','The bridge and the Cerbo must be on the same network.':'Bryggan och Cerbon ska vara på samma nätverk.',
+'Network':'Nätverk','Network name':'Nätverkets namn','Password':'Lösenord','Connect':'Anslut','Search again':'Sök igen',
+'The bridge finds the Cerbo by itself. Only type the IP address here if it does not.':'Bryggan hittar Cerbon själv. Skriv IP-adressen här bara om den inte gör det.',
+'Cerbo IP address':'Cerbons IP-adress','Find automatically':'Hitta automatiskt','Save':'Spara',
+"Also sends the values to the boat's plotter. Needs a CAN board (SN65HVD230) on the ESP:":'Skickar även värdena till båtens plotter. Kräver ett CAN-kort (SN65HVD230) på ESP:n:','and':'och',
+'Send on NMEA 2000':'Skicka på NMEA 2000','Update the bridge':'Uppdatera bryggan','Update file (.bin)':'Uppdateringsfil (.bin)','Install':'Installera',
+'MAC address':'MAC-adress','Name on the Cerbo':'Namn på Cerbon','Instance on NMEA 2000':'Instans på NMEA 2000',
+'Open the device in VictronConnect.':'Öppna enheten i VictronConnect.','Tap the cog, then ⋮ and Product info.':'Tryck på kugghjulet, sedan ⋮ och Produktinfo.','Turn on Instant readout via Bluetooth.':'Slå på Instant readout via Bluetooth.','Tap Show and copy the encryption key.':'Tryck på Visa och kopiera krypteringsnyckeln.',
+'Cancel':'Avbryt',
+'Check for update':'Sök efter uppdatering','Or install from a file:':'Eller installera från en fil:','Install {0}':'Installera {0}',
+'Internet':'Internet','No internet':'Inget internet','Checking internet …':'Kontrollerar internet …',
+'Version {0} is available. Install it under Settings, Update the bridge.':'Version {0} finns. Installera den under Inställningar, Uppdatera bryggan.',
+'Version {0} is available on GitHub.':'Version {0} finns på GitHub.','This is the latest version.':'Det här är den senaste versionen.',
+'Checked {0} ago.':'Kontrollerat för {0} sedan.','{0} min':'{0} min','{0} h':'{0} tim','less than a minute':'mindre än en minut',
+'Checking GitHub …':'Kontrollerar GitHub …','Downloading and installing … {0} %':'Laddar ner och installerar … {0} %',
+'The bridge has no internet, so it cannot fetch updates. It needs a WiFi network with internet; its own network has none.':'Bryggan har inget internet och kan därför inte hämta uppdateringar. Den behöver ett WiFi med internet; dess eget nät har inget.',
+'Not checked yet.':'Inte kontrollerat än.','Installed. The bridge restarts …':'Installerad. Bryggan startar om …',
+'The bridge is not connected to a network with internet.':'Bryggan är inte ansluten till ett nät med internet.','No newer version is known. Check for updates first.':'Ingen nyare version är känd. Sök efter uppdatering först.',
+'No release found on GitHub':'Hittade ingen version på GitHub','The version file on GitHub is not valid':'Versionsfilen på GitHub är ogiltig','GitHub did not give the file size':'GitHub gav ingen filstorlek','Close':'Stäng','Delete':'Ta bort','Really delete':'Ta bort på riktigt',
+'Off':'Av','Low power':'Låg effekt','Fault':'Fel','Storage':'Lagring','Equalize':'Utjämning','On':'På','Power supply':'Strömförsörjning','External control':'Extern styrning','State {0}':'Läge {0}','No values':'Inga värden',
+'Not heard right now. Is the bridge too far away?':'Hörs inte just nu. Är bryggan för långt bort?','Instant readout is off in the device. Turn it on in VictronConnect.':'Instant readout är avstängt i enheten. Slå på det i VictronConnect.',
+'The Cerbo has no place for this device type.':'Cerbon har ingen plats för den här enhetstypen.','Wrong key. Copy it again in VictronConnect.':'Fel nyckel. Kopiera den igen i VictronConnect.',
+"Shown in the Cerbo's device list":'Visas i Cerbons enhetslista','The Cerbo already reads it itself via Bluetooth':'Cerbon läser den redan själv via Bluetooth','Blocked. The house Cerbo only shows DC-DC.':'Spärrad. Husets Cerbo visar bara DC-DC.',
+'The Cerbo could not add the device':'Cerbon kunde inte lägga till enheten','Sending to the Cerbo …':'Skickas till Cerbon …','Sent on NMEA 2000':'Skickas på NMEA 2000','Read, but the Cerbo is not connected':'Avläst, men Cerbon är inte ansluten',
+'{0} of {1} read':'{0} av {1} avlästa','None added':'Inga tillagda','Cannot reach {0}':'Når inte {0}','Not set up':'Inte inställt','Connected':'Ansluten','Not found':'Hittas inte',
+'CTX to GPIO{0}, CRX to GPIO{1}':'CTX till GPIO{0}, CRX till GPIO{1}','The bridge hears other devices on the network.':'Bryggan hör andra enheter på nätet.',' Values are being sent.':' Värden skickas.',
+'Hears no other devices on the network. Check the wiring and that the network has power.':'Hör inga andra enheter på nätet. Kontrollera kablarna och att nätet har ström.',
+'Start by connecting the bridge to the same WiFi as the Cerbo.':'Börja med att ansluta bryggan till samma WiFi som Cerbon.',
+'No Cerbo answers. Is the driver installed on the Cerbo, and is it on the same network?':'Ingen Cerbo svarar. Är drivrutinen installerad på Cerbon, och är den på samma nätverk?',
+'Add your devices below.':'Lägg till dina enheter här under.','instance {0}':'instans {0}','Edit':'Ändra','Nothing yet. Add devices below.':'Inget ännu. Lägg till enheter här under.',
+'Victron device':'Victron-enhet','The type cannot be shown on the Cerbo':'Typen kan inte visas på Cerbon','Instant readout is off':'Instant readout är avstängt','Add':'Lägg till',
+'Missing a device?':'Saknas en enhet?','Looking for Victron devices …':'Letar efter Victron-enheter …','Type it in':'Skriv in själv',
+'Installed version: {0}':'Installerad version: {0}','. Driver on the Cerbo: {0}':'. Drivrutin på Cerbon: {0}','. Venus OS: {0}':'. Venus OS: {0}',
+'Sending now from {0}':'Skickas nu från {0}','Waiting for the network. Has values from {0}':'Väntar på nätet. Har värden från {0}','Would be sent from {0}':'Skulle skickas från {0}',
+'None of your devices give these values right now':'Ingen av dina enheter ger de här värdena just nu','Comes from: {0}':'Kommer från: {0}',
+'The values are sent about every 1.5 seconds.':'Värdena skickas ungefär var 1,5 sekund.','NMEA 2000 is off. Turn it on under Settings, NMEA 2000.':'NMEA 2000 är avstängt. Slå på det under Inställningar, NMEA 2000.',
+" The network's usual messages about address, product and heartbeat are also sent (60928, 126464, 126993, 126996 and 126998).":' Dessutom skickas nätets vanliga meddelanden om adress, produkt och livstecken (60928, 126464, 126993, 126996 och 126998).',
+'No contact with the bridge.':'Får inte kontakt med bryggan.','Something went wrong':'Något gick fel','Edit device':'Ändra enhet','Add device':'Lägg till enhet',
+'New encryption key (leave empty to keep)':'Ny krypteringsnyckel (lämna tomt för att behålla)','Encryption key':'Krypteringsnyckel','Review and add':'Granska och lägg till',
+'Add {0} devices':'Lägg till {0} enheter','Picture {0}':'Bild {0}','Reading the picture …':'Läser bilden …',
+'Found no key in the picture. The box with the MAC address and encryption key must be fully visible.':'Hittade ingen nyckel i bilden. Rutan med MAC-adress och krypteringsnyckel måste synas hel.',
+'Checking the key against the device …':'Kontrollerar nyckeln mot enheten …','Same device as in another picture.':'Samma enhet som i en annan bild.',
+'The key fits. The device already exists and is updated.':'Nyckeln stämmer. Enheten finns redan och uppdateras.','The key fits.':'Nyckeln stämmer.',
+'Instant readout is off in the device. Turn it on in VictronConnect and try again.':'Instant readout är avstängt i enheten. Slå på det i VictronConnect och försök igen.',
+'The key does not fit the device. Take a new screenshot, or compare with the picture:':'Nyckeln passar inte enheten. Ta en ny skärmdump, eller jämför med bilden:',
+'The bridge does not hear the device well enough to check the key. Compare with the picture:':'Bryggan hör inte enheten nog för att kontrollera nyckeln. Jämför med bilden:',
+'Searching …':'Söker …','Other network …':'Annat nätverk …',
+'Saved. The bridge restarts. Connect the phone to {0} and open http://victronbridge.local. If the network Victron-Bridge comes back, the password was wrong.':'Sparat. Bryggan startar om. Anslut telefonen till {0} och öppna http://victronbridge.local. Kommer nätet Victron-Bridge tillbaka var lösenordet fel.',
+'Saved.':'Sparat.','Saved. If it changed, the bridge restarts.':'Sparat. Ändras det startar bryggan om.','Choose a file first.':'Välj en fil först.','Installing …':'Installerar …','Done. The bridge restarts.':'Klart. Bryggan startar om.',
+// from the bridge
+'Solar charger':'Solcellsregulator','Battery monitor':'Batterimonitor','DC/DC charger':'DC/DC-laddare','Lithium battery':'Litiumbatteri','AC charger':'Landströmsladdare','DC meter':'DC-mätare','Unknown type':'Okänd typ',
+'The MAC address must have 12 characters, 0-9 and A-F.':'MAC-adressen ska ha 12 tecken, 0-9 och A-F.',
+'The key must have 32 characters, 0-9 and A-F.':'Nyckeln ska ha 32 tecken, 0-9 och A-F.',
+'The instance must be a number between 0 and 250.':'Instansen ska vara ett tal mellan 0 och 250.',
+'Type an IP address, for example 192.168.1.50.':'Skriv en IP-adress, till exempel 192.168.1.50.',
+'Request not allowed':'Otillåtet anrop','The key does not belong to this device. Copy it again in VictronConnect.':'Nyckeln hör inte till den här enheten. Kopiera den igen i VictronConnect.',
+'That instance is already used by another device here.':'Instansen används redan av en annan enhet här.','The bridge handles at most 16 devices.':'Bryggan klarar högst 16 enheter.','Could not read the key.':'Nyckeln gick inte att läsa.',
+'Choose a network.':'Välj ett nätverk.','The WiFi password must have 8-63 characters.':'WiFi-lösenordet ska ha 8-63 tecken.','The file could not be installed. Choose the right update file for your board.':'Filen gick inte att installera. Välj rätt uppdateringsfil för ditt kort.',
+'Battery Status':'Batteristatus','DC Detailed Status':'Likströmskälla','Charger Status':'Laddarstatus',
+'Voltage, current and temperature':'Spänning, ström och temperatur','all devices':'alla enheter','State of charge, time remaining and type of source':'Laddnivå, återstående tid och typ av källa',
+'battery monitor, battery, solar charger, DC-DC and charger':'batterimonitor, batteri, solcellsregulator, DC-DC och laddare','Charge state: off, bulk, absorption, float, equalize or fault':'Laddläge: av, bulk, absorption, float, utjämning eller fel',
+'solar charger, DC-DC and charger':'solcellsregulator, DC-DC och laddare'};
+let L='en';try{L=localStorage.getItem('lang')||'en'}catch(e){}if(!/^(en|sv)$/.test(L))L='en';
+const T=(s,...a)=>String((L=='sv'&&SV[s])||s).replace(/\{(\d)\}/g,(m,i)=>a[i]);
+function lang(){document.documentElement.lang=L;$('lang').value=L;document.title=L=='sv'?'Victron WiFi-brygga':'Victron WiFi Bridge';
+ document.querySelectorAll('[data-t]').forEach(e=>e.textContent=T(e.dataset.t));document.querySelectorAll('[data-tp]').forEach(e=>e.placeholder=T(e.dataset.tp));
+ $('dDel').textContent=T(delSure?'Really delete':'Delete');if(S){draw();drawPgn()}if(jobs.length)rows();
+ document.querySelectorAll('#ssid option[value="*"]').forEach(o=>o.textContent=T('Other network …'))}
+$('lang').onchange=()=>{L=$('lang').value;try{localStorage.setItem('lang',L)}catch(e){}lang()};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const n=(v,d,u)=>v==null?null:v.toLocaleString(L=='sv'?'sv-SE':'en-GB',{minimumFractionDigits:d,maximumFractionDigits:d})+' '+u;
+const ST={0:'Off',1:'Low power',2:'Fault',3:'Bulk',4:'Absorption',5:'Float',6:'Storage',7:'Equalize',9:'On',11:'Power supply',252:'External control'};
+function sum(r,d){const p={'/Dc/0/Voltage':[2,'V'],'/Dc/0/Current':[1,'A'],'/Soc':[0,'%'],'/Yield/Power':[0,'W'],'/Ac/Out/L1/S':[0,'VA'],'/Dc/In/V':[2,'V in']};
+ const order={battery:['/Soc','/Dc/0/Voltage','/Dc/0/Current'],solarcharger:['/Yield/Power','/Dc/0/Voltage','/Dc/0/Current'],inverter:['/Ac/Out/L1/S','/Dc/0/Voltage'],dcdc:['/Dc/In/V','/Dc/0/Voltage','/Dc/0/Current'],alternator:['/Dc/0/Voltage','/Dc/0/Current','/Dc/In/V']}[r]||['/Dc/0/Voltage','/Dc/0/Current'];
+ const a=order.map(k=>n(d[k],...p[k])).filter(x=>x);if(d['/State']!=null)a.push(ST[d['/State']]?T(ST[d['/State']]):T('State {0}',d['/State']));return a.join(' · ')||T('No values')}
+function state(x){
+ if(x.heard==null||x.heard>120)return['warn',T('Not heard right now. Is the bridge too far away?')];
+ if(!x.readout)return['warn',T('Instant readout is off in the device. Turn it on in VictronConnect.')];
+ if(x.supported===false)return['bad',T('The Cerbo has no place for this device type.')];
+ if(x.wrongKey)return['bad',T('Wrong key. Copy it again in VictronConnect.')];
+ if(x.cerbo=='ok')return['ok',T("Shown in the Cerbo's device list")];
+ if(x.cerbo=='native')return['ok',T('The Cerbo already reads it itself via Bluetooth')];
+ if(x.cerbo=='blocked')return['warn',T('Blocked. The house Cerbo only shows DC-DC.')];
+ if(x.cerbo=='error')return['bad',T('The Cerbo could not add the device')];
+ return S.cerbo.ok?['dim',T('Sending to the Cerbo …')]:S.n2k.on?['ok',T('Sent on NMEA 2000')]:['warn',T('Read, but the Cerbo is not connected')]}
+function draw(){const s=S,w=s.wifi,c=s.cerbo,ok=s.dev.filter(x=>x.age!=null&&x.age<60&&!x.wrongKey).length;
+ const set=(i,k,t)=>{$(i).className=k;$(i).textContent=t};
+ set('cDev',s.dev.length&&ok==s.dev.length?'ok':'warn',s.dev.length?T('{0} of {1} read',ok,s.dev.length):T('None added'));
+ set('cWifi',w.ok?'ok':'bad',w.ok?w.ssid:w.ssid?T('Cannot reach {0}',w.ssid):T('Not set up'));
+ set('cGx',c.ok?'ok':s.n2k.on?'dim':'bad',c.ok?T('Connected'):T('Not found'));
+ const ne=s.net||{};set('cNet',ne.inet?'ok':ne.inet===false?'warn':'dim',ne.inet?T('Internet')+' ✓':ne.inet===false?T('No internet'):w.ok?T('Checking internet …'):'');drawUpd();
+ $('pins').textContent=T('CTX to GPIO{0}, CRX to GPIO{1}',s.n2k.tx,s.n2k.rx);$('nSt').textContent=!s.n2k.on?'':s.n2k.heard?T('The bridge hears other devices on the network.')+(s.n2k.sent?T(' Values are being sent.'):''):T('Hears no other devices on the network. Check the wiring and that the network has power.');
+ $('hint').textContent=!w.ok?T('Start by connecting the bridge to the same WiFi as the Cerbo.'):!c.ok&&!s.n2k.on?T('No Cerbo answers. Is the driver installed on the Cerbo, and is it on the same network?'):!s.dev.length?T('Add your devices below.'):ne.newer?T('Version {0} is available. Install it under Settings, Update the bridge.',ne.latest):'';
+ $('mine').innerHTML=s.dev.map(x=>{const[k,t]=state(x);return`<div class="item"><div><b>${esc(x.name||x.product||x.mac)}</b> <span class="dim">${esc(x.product||T(x.type||''))}${S.n2k.on?' · '+T('instance {0}',x.inst):''}</span>${x.d&&x.age<60?`<div class="val">${esc(sum(x.role,x.d))}</div>`:'<br>'}<span class="${k}" style="font-size:14px">${esc(t)}</span></div><button data-e="${esc(x.mac)}">${T('Edit')}</button></div>`}).join('')||`<p class="empty dim">${T('Nothing yet. Add devices below.')}</p>`;
+ $('near').innerHTML=s.near.sort((a,b)=>b.rssi-a.rssi).map(x=>`<div class="item"><div><b>${esc(x.name||T(x.type||'Victron device'))}</b><br><span class="dim">${esc([x.name?T(x.type||''):'',x.mac,x.rssi+' dBm'].filter(y=>y).join(' · '))}</span>${x.readout?x.supported?'':`<br><span class="dim">${T('The type cannot be shown on the Cerbo')}</span>`:`<br><span class="warn" style="font-size:14px">${T('Instant readout is off')}</span>`}</div>${x.readout&&!x.supported?'':`<button data-a="${esc(x.mac)}">${T('Add')}</button>`}</div>`).join('')+`<div class="item"><span class="dim">${s.near.length?T('Missing a device?'):T('Looking for Victron devices …')}</span><button data-a="">${T('Type it in')}</button></div>`;
+ $('fw').textContent=T('Installed version: {0}',s.fw)+(c.drv?T('. Driver on the Cerbo: {0}',c.drv):'')+(c.venus?T('. Venus OS: {0}',c.venus):'')}
+function ago(t){return t<60?T('less than a minute'):t<5400?T('{0} min',Math.round(t/60)):T('{0} h',Math.round(t/3600))}
+function drawUpd(){const ne=S.net||{},st=ne.st,busy=st=='checking'||st=='downloading'||st=='done';
+ const[k,t]=st=='downloading'?['ok',T('Downloading and installing … {0} %',ne.pct||0)]:st=='done'?['ok',T('Installed. The bridge restarts …')]:st=='checking'?['dim',T('Checking GitHub …')]
+  :ne.inet===false?['warn',T('The bridge has no internet, so it cannot fetch updates. It needs a WiFi network with internet; its own network has none.')]
+  :ne.latest?[ne.newer?'ok':'dim',(ne.newer?T('Version {0} is available on GitHub.',ne.latest):T('This is the latest version.'))+' '+T('Checked {0} ago.',ago(ne.checked))]:['dim',T('Not checked yet.')];
+ $('upNet').className=k;$('upNet').textContent=t;$('uNet').hidden=!ne.newer||busy;$('uNet').textContent=T('Install {0}',ne.latest||'');$('uCheck').disabled=busy||ne.inet===false;
+ if(st=='failed'&&ne.err)$('nuErr').textContent=T(ne.err);else if(busy)$('nuErr').textContent=''}
+function drawPgn(){const b=S.n2k,P=b.pgn||[];
+ $('pgns').innerHTML=P.map(p=>{const who=S.dev.filter(x=>x.age!=null&&x.age<60&&!x.wrongKey&&(x.pgn||[]).includes(p.p)).map(x=>(x.name||x.product||x.mac)+(b.on?' ('+T('instance {0}',x.inst)+')':'')).join(', '),live=b.on&&who&&p.age!=null&&p.age<15;
+  const[k,t]=live?['ok',T('Sending now from {0}',who)]:who?b.on?['warn',T('Waiting for the network. Has values from {0}',who)]:['dim',T('Would be sent from {0}',who)]:['dim',T('None of your devices give these values right now')];
+  const nm=T(p.name);return`<div class="item"><div><b class="mono">${p.p}</b> <b>${esc(nm)}</b>${nm!=p.en?` <span class="dim" lang="en">${esc(p.en)}</span>`:''}<div style="font-size:14px">${esc(T(p.f))}</div><div class="dim">${esc(T('Comes from: {0}',T(p.from)))}</div><span class="${k}" style="font-size:14px">${esc(t)}</span></div></div>`}).join('');
+ $('pgnNote').textContent=(b.on?T('The values are sent about every 1.5 seconds.'):T('NMEA 2000 is off. Turn it on under Settings, NMEA 2000.'))+T(" The network's usual messages about address, product and heartbeat are also sent (60928, 126464, 126993, 126996 and 126998).")}
+async function tick(){try{S=await(await fetch('/api/status')).json();draw();drawPgn()}catch(e){['cDev','cWifi','cGx'].forEach(i=>{$(i).className='bad';$(i).textContent='–'});$('hint').textContent=T('No contact with the bridge.')}}
+async function post(u,o){const r=await fetch(u,{method:'POST',headers:{'X-Brygga':'1'},body:o instanceof FormData?o:new URLSearchParams(o)});const j=await r.json();if(!r.ok)throw Error(T(j.error||'Something went wrong'));return j}
+async function run(b,e,f){$(e).textContent='';$(b).disabled=true;try{await f()}catch(x){$(e).textContent=x.message=='Failed to fetch'?T('No contact with the bridge.'):x.message}$(b).disabled=false}
+function openAdd(mac,x,ed,key){cur=mac;$('dTitle').textContent=T(ed?'Edit device':'Add device');$('dMac').textContent=cur;$('dMacBox').hidden=!!cur;$('dMacIn').value='';$('dName').value=x.name||'';$('dKey').value=key||'';$('dInstBox').hidden=!S.n2k.on;$('dInst').value=x.inst??S.n2k.next;
+  $('dKeyL').textContent=T(ed?'New encryption key (leave empty to keep)':'Encryption key');$('dErr').textContent='';$('dDel').hidden=!ed;delSure=false;$('dDel').textContent=T('Delete');$('dlg').showModal()}
+document.body.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;
+ if(b.dataset.g){const j=jobs[b.dataset.g];$('sh').close();openAdd('',j,false,j.key);$('dMacIn').value=j.mac||'';return}
+ if(b.dataset.a!=null||b.dataset.e){const ed=!!b.dataset.e,m=b.dataset.e||b.dataset.a;openAdd(m,(ed?S.dev:S.near).find(y=>y.mac==m)||{},ed)}});
+let jobs=[];
+async function pixels(f,k){const u=URL.createObjectURL(f),i=new Image();try{await new Promise((a,b)=>{i.onload=a;i.onerror=b;i.src=u})}finally{URL.revokeObjectURL(u)}
+ const s=Math.min(k,Math.sqrt(9e6/(i.naturalWidth*i.naturalHeight))),c=document.createElement('canvas');c.width=Math.round(i.naturalWidth*s);c.height=Math.round(i.naturalHeight*s);const x=c.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';x.drawImage(i,0,0,c.width,c.height);return x.getImageData(0,0,c.width,c.height)}
+async function readShot(f){let b=null;for(const k of[1,2]){const r=ocrRead(await pixels(f,k),OCR_NET);if(r&&(!b||r.q>b.q))b=r;if(b&&b.q>.995)break}return b}
+function rows(){$('rows').innerHTML=jobs.map((j,i)=>`<div>${j.ok?`<b>${esc(T(j.type||'Victron device'))}</b> <span class="dim">${esc(j.mac)}</span><label>${T('Name on the Cerbo')}<input maxlength="32" data-n="${i}" value="${esc(j.name)}"></label>`:`<b>${esc(j.file)}</b><br>`}<span class="${j.k}" style="font-size:14px">${esc(T(...j.t))}</span>${j.key&&!j.ok&&j.end?`<p class="mono key">${esc(j.key.match(/.{4}/g).join(' '))}</p><button data-g="${i}">${T('Review and add')}</button>`:''}</div>`).join('');
+ const n=jobs.filter(j=>j.ok).length;$('sSave').hidden=!n;$('sSave').textContent=n>1?T('Add {0} devices',n):T('Add');$('sSave').disabled=jobs.some(j=>!j.end)}
+async function shots(fs){fs=[...fs].filter(f=>f.type.startsWith('image/'));if(!fs.length)return;jobs=fs.map((f,i)=>({f,file:f.name||T('Picture {0}',i+1),k:'dim',t:['Reading the picture …']}));$('sErr').textContent='';rows();if(!$('sh').open)$('sh').showModal();const mine=jobs;
+ for(const j of mine){await new Promise(r=>setTimeout(r,30));let r=null;try{r=await readShot(j.f)}catch(e){}
+  const set=o=>{Object.assign(j,o);if(jobs===mine){document.querySelectorAll('[data-n]').forEach(x=>jobs[x.dataset.n].name=x.value);rows()}};
+  if(!r){set({k:'bad',t:['Found no key in the picture. The box with the MAC address and encryption key must be fully visible.'],end:1});continue}
+  set({key:r.key,mac:r.mac,t:['Checking the key against the device …']});
+  (async()=>{let m={},bad=0;for(let n=0;n<14&&$('sh').open&&jobs===mine;n++){try{m=await post('/api/match',{key:r.key,mac:r.mac,alt:r.alt.map(a=>a.join(':')).join(',')})}catch(e){m={state:'silent'}}
+    if(m.state=='ok'||m.state=='off'||m.supported===false||m.state=='wrong'&&++bad>3)break;await new Promise(z=>setTimeout(z,1500))}
+   const o={end:1,key:m.key||r.key,mac:m.mac||r.mac,name:m.name||'',type:m.type};
+   if(m.supported===false)set({...o,key:'',k:'bad',t:['The Cerbo has no place for this device type.']});
+   else if(m.state=='ok'){const dup=mine.some(x=>x!==j&&x.ok&&x.mac==o.mac);set(dup?{...o,key:'',k:'dim',t:['Same device as in another picture.']}:{...o,ok:1,k:'ok',t:[m.known?'The key fits. The device already exists and is updated.':'The key fits.']})}
+   else if(m.state=='off')set({...o,key:'',k:'warn',t:['Instant readout is off in the device. Turn it on in VictronConnect and try again.']});
+   else if(m.state=='wrong')set({...o,k:'bad',t:['The key does not fit the device. Take a new screenshot, or compare with the picture:']});
+   else set({...o,k:'warn',t:['The bridge does not hear the device well enough to check the key. Compare with the picture:']})})()}}
+$('pick').onclick=()=>$('imgs').click();$('imgs').onchange=()=>{shots($('imgs').files);$('imgs').value=''};$('sNo').onclick=()=>$('sh').close();
+$('sSave').onclick=()=>run('sSave','sErr',async()=>{document.querySelectorAll('[data-n]').forEach(x=>jobs[x.dataset.n].name=x.value);for(const j of jobs)if(j.ok){await post('/api/device',{mac:j.mac,key:j.key,name:j.name});j.ok=0}$('sh').close();tick()});
+document.addEventListener('paste',e=>{if(!$('dlg').open)shots(e.clipboardData.files)});
+for(const t of['dragover','dragleave','drop'])document.addEventListener(t,e=>{e.preventDefault();$('drop').classList.toggle('over',t=='dragover');if(t=='drop')shots(e.dataTransfer.files)});
+$('dNo').onclick=()=>$('dlg').close();
+$('dSave').onclick=()=>run('dSave','dErr',async()=>{await post('/api/device',{mac:cur||$('dMacIn').value,name:$('dName').value,key:$('dKey').value,inst:S.n2k.on?$('dInst').value:''});$('dlg').close();tick()});
+$('dDel').onclick=()=>{if(!delSure){delSure=true;$('dDel').textContent=T('Really delete');return}run('dDel','dErr',async()=>{await post('/api/device/delete',{mac:cur});$('dlg').close();tick()})};
+async function scan(){$('ssid').innerHTML=`<option value="">${T('Searching …')}</option>`;for(let i=0;i<12;i++){try{const r=await(await fetch('/api/wifi/scan')).json();if(!r.busy){$('ssid').innerHTML=r.nets.map(x=>`<option${S&&x.ssid==S.wifi.ssid?' selected':''}>${esc(x.ssid)}</option>`).join('')+`<option value="*">${T('Other network …')}</option>`;$('ssid').onchange();return}}catch(e){}await new Promise(r=>setTimeout(r,1500))}$('ssid').innerHTML=`<option value="*">${T('Other network …')}</option>`;$('ssid').onchange()}
+$('ssid').onchange=()=>$('otherBox').hidden=$('ssid').value!='*';
+let scanned=false;$('wBox').ontoggle=()=>{if($('wBox').open&&!scanned){scanned=true;scan()}};$('wScan').onclick=scan;
+$('wSave').onclick=()=>run('wSave','wErr',async()=>{const s=$('ssid').value=='*'?$('other').value:$('ssid').value;await post('/api/wifi',{ssid:s,pass:$('pass').value});$('wErr').textContent=T('Saved. The bridge restarts. Connect the phone to {0} and open http://victronbridge.local. If the network Victron-Bridge comes back, the password was wrong.',s)});
+$('gSave').onclick=()=>run('gSave','gErr',async()=>{await post('/api/cerbo',{ip:$('gx').value});$('gErr').textContent=T('Saved.')});
+$('nSave').onclick=()=>run('nSave','nErr',async()=>{await post('/api/n2k',{on:$('nOn').checked?1:0});$('nErr').textContent=T('Saved. If it changed, the bridge restarts.')});
+$('uCheck').onclick=()=>run('uCheck','nuErr',async()=>{await post('/api/update/check',{});setTimeout(tick,600)});
+$('uNet').onclick=()=>run('uNet','nuErr',async()=>{await post('/api/update/online',{});setTimeout(tick,600)});
+$('uGo').onclick=()=>run('uGo','uErr',async()=>{const f=$('bin').files[0];if(!f)throw Error(T('Choose a file first.'));$('uErr').textContent=T('Installing …');const d=new FormData();d.append('f',f);await post('/api/update',d);$('uErr').textContent=T('Done. The bridge restarts.')});
+lang();
+tick().then(()=>{if(S){$('gx').value=S.cerbo.manual;$('nOn').checked=S.n2k.on;if(!S.wifi.ok)$('wBox').open=true}});setInterval(tick,2000);
+</script></body></html>

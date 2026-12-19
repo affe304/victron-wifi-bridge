@@ -1,0 +1,64 @@
+name: Build firmware
+# Every push to main builds the firmware for all boards and publishes a release named after
+# FW_VERSION in firmware/src/fw_version.h. The bridges fetch releases/latest by themselves,
+# so a new version reaches them only when that number is raised.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio/libdeps
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - name: Version
+        id: v
+        run: echo "ver=$(grep -oP 'FW_VERSION "\K[^"]+' firmware/src/fw_version.h)" >> "$GITHUB_OUTPUT"
+      - name: Tests
+        run: |
+          g++ -std=c++17 -Ifirmware/src test/test_version.cpp -o /tmp/tv && /tmp/tv
+          g++ -std=c++17 -O2 test/test_key_match.cpp firmware/src/key_match.cpp firmware/src/victron_ble.cpp -lcrypto -o /tmp/tk && /tmp/tk
+      - name: Build
+        run: |
+          pip install -q platformio
+          python3 firmware/web/build_web.py
+          pio run -d firmware -e esp32 -e esp32s3 -e esp32c3
+      - name: Collect files
+        run: |
+          V=${{ steps.v.outputs.ver }}
+          mkdir -p out
+          echo "$V" > out/version.txt
+          BA=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -1)
+          ET=~/.platformio/packages/tool-esptoolpy/esptool.py
+          for b in esp32 esp32s3 esp32c3; do
+            d=firmware/.pio/build/$b
+            cp $d/firmware.bin out/victron-bridge-$b-update.bin
+            if [ $b = esp32 ]; then boot=0x1000; else boot=0x0; fi
+            python3 $ET --chip $b merge_bin -o out/victron-bridge-$b-full.bin --flash_mode dio --flash_size 4MB \
+              $boot $d/bootloader.bin 0x8000 $d/partitions.bin 0xe000 $BA 0x10000 $d/firmware.bin
+          done
+          sh cerbo/build.sh "$PWD/tmp-new" && (cd tmp-new && zip -q ../out/cerbo-new.zip venus-data.tar.gz venus-runtime.tar.gz)
+          sh cerbo/build.sh "$PWD/tmp-dcdc" dcdc-only && (cd tmp-dcdc && zip -q ../out/cerbo-house-dcdc-only.zip venus-data.tar.gz venus-runtime.tar.gz)
+          ls -l out
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.ver }}
+          name: Victron WiFi Bridge ${{ steps.v.outputs.ver }}
+          make_latest: true
+          body: |
+            Update from the bridge's page: Settings, Update the bridge, Install.
+            Or choose victron-bridge-<board>-update.bin there. A new board: flash victron-bridge-<board>-full.bin at 0x0.
+            Cerbo: unzip cerbo-new.zip (or cerbo-house-dcdc-only.zip) onto a USB stick.
+          files: out/*

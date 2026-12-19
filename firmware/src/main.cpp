@@ -1,0 +1,935 @@
+// Victron WiFi Bridge
+// Listens to Victron BLE Instant Readout, decrypts it and sends the values over WiFi to
+// the driver "victron-wifi" on a Cerbo GX, which shows every device in the device list.
+//
+// UDP protocol (JSON, port 18550):
+//   bridge -> Cerbo  {"v":1,"t":"hello",...}  every 5 s, broadcast until the Cerbo answers
+//   Cerbo -> bridge  {"v":1,"t":"ack","dev":{"<mac>":{"s":"ok","p":"SmartShunt..."}}}
+//   bridge -> Cerbo  {"v":1,"t":"dev","mac":..,"role":"battery","d":{"/Soc":87.6,...}}
+// A device is only sent when it has just been heard: silence means "no data".
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+#include <NimBLEDevice.h>
+#include <Preferences.h>
+#include <Update.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+
+#include <mutex>
+#include <vector>
+
+#include "key_match.h"
+#include "mbedtls/aes.h"
+#include "NMEA2000_twai.h"
+#include "fw_version.h"
+#include "net_update.h"
+#include "n2k_map.h"
+#include "victron_ble.h"
+#include "web_ui.h"
+
+#define HOSTNAME "victronbridge"
+#define AP_SSID "Victron-Bridge"
+#define AP_PASS "victron123"
+#define UDP_PORT 18550
+#define VICTRON_COMPANY_ID 0x02E1
+
+constexpr uint32_t SEND_INTERVAL_MS = 1000;    // at most this often per device
+constexpr uint32_t HELLO_INTERVAL_MS = 5000;
+constexpr uint32_t CERBO_LOST_MS = 20000;
+constexpr uint32_t AP_AFTER_MS = 45000;        // no WiFi this long -> open our own network
+constexpr uint32_t STA_RETRY_MS = 60000;
+constexpr size_t MAX_DEVICES = 16;
+constexpr size_t MAX_SEEN = 32;
+
+// ---------------------------------------------------------------- state ----
+
+struct Device {  // configured by the user
+  uint64_t mac = 0;
+  uint8_t key[16] = {};
+  String name;
+  bool psu = false;  // Orion XS in power supply mode
+  uint8_t instance = 0;  // on NMEA 2000
+  uint32_t lastN2k = 0;
+  uint8_t pgns = 0;  // bit i: its values give n2k::PGNS[i]
+  // runtime
+  uint32_t lastSent = 0;
+  uint32_t lastOk = 0;
+  bool wrongKey = false;
+  String cerbo;    // state reported by the Cerbo
+  String product;  // product name reported by the Cerbo
+  std::string values = "{}";
+  const char* role = "";
+};
+
+struct Seen {  // every Victron product in range
+  uint64_t mac = 0;
+  uint8_t raw[40];
+  uint8_t len = 0;
+  int8_t rssi = 0;
+  char name[33] = "";
+  uint32_t last = 0;
+  uint32_t lastReadout = 0;  // 0: never sent an instant readout
+  uint8_t recordType = 0;
+  uint16_t pid = 0;
+  bool fresh = false;
+  vble::Samples samples;  // to check a key against
+  uint32_t sampledAt = 0;
+};
+
+static std::vector<Device> devices;
+static Seen seen[MAX_SEEN];
+static std::mutex seenMutex;  // the BLE callback runs in the NimBLE task
+
+static Preferences prefs;
+static WebServer server(80);
+static DNSServer dns;
+static WiFiUDP udp;
+
+static String wifiSsid, wifiPass, cerboManual;
+static IPAddress cerboIp;
+static bool cerboKnown = false;
+static uint32_t lastAck = 0, lastHello = 0;
+static String driverVersion, venusVersion;
+static bool apOn = false, mdnsOn = false, udpOn = false;
+static uint32_t staLostAt = 0, staRetryAt = 0, staUpAt = 0, restartAt = 0;
+static String gwId;
+
+// NMEA 2000 is off until it is switched on from the web page: it needs a CAN board
+static bool n2kOn = false;
+static tNMEA2000_twai n2kBus((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX);
+static uint32_t n2kSent = 0, n2kHeardAt = 0;
+static uint32_t n2kCount[n2k::PGN_COUNT] = {}, n2kLast[n2k::PGN_COUNT] = {};  // per message
+constexpr uint8_t FIRST_INSTANCE = 10;       // clear of the engine batteries, usually 0 and 1
+constexpr uint32_t N2K_INTERVAL_MS = 1400;   // the standard says 1.5 s
+
+// --------------------------------------------------------------- helpers ----
+
+static String macText(uint64_t m, bool colons) {
+  char b[18];
+  uint8_t x[6];
+  for (int i = 0; i < 6; i++) x[i] = m >> (40 - 8 * i);
+  snprintf(b, sizeof(b), colons ? "%02X:%02X:%02X:%02X:%02X:%02X" : "%02x%02x%02x%02x%02x%02x", x[0],
+           x[1], x[2], x[3], x[4], x[5]);
+  return b;
+}
+
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  c |= 0x20;
+  return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// Reads exactly n bytes of hex; ignores the separators people paste along.
+static bool parseHex(const String& s, uint8_t* out, size_t n) {
+  size_t nibbles = 0;
+  for (char c : s) {
+    if (c == ':' || c == '-' || isspace((unsigned char)c)) continue;
+    int v = hexVal(c);
+    if (v < 0 || nibbles >= 2 * n) return false;
+    if (nibbles & 1) out[nibbles / 2] |= v;
+    else out[nibbles / 2] = v << 4;
+    nibbles++;
+  }
+  return nibbles == 2 * n;
+}
+
+static bool parseMac(const String& s, uint64_t& mac) {
+  uint8_t b[6];
+  if (!parseHex(s, b, 6)) return false;
+  mac = 0;
+  for (uint8_t x : b) mac = mac << 8 | x;
+  return mac != 0;
+}
+
+static Device* findDevice(uint64_t mac) {
+  for (auto& d : devices)
+    if (d.mac == mac) return &d;
+  return nullptr;
+}
+
+static uint8_t freeInstance() {
+  for (uint8_t i = FIRST_INSTANCE; i < 250; i++) {
+    bool taken = false;
+    for (auto& d : devices) taken |= d.instance == i;
+    if (!taken) return i;
+  }
+  return 250;
+}
+
+// --------------------------------------------------------------- storage ----
+
+static void saveDevices() {
+  JsonDocument doc;
+  JsonArray a = doc.to<JsonArray>();
+  for (auto& d : devices) {
+    JsonObject o = a.add<JsonObject>();
+    char k[33];
+    for (int i = 0; i < 16; i++) snprintf(k + 2 * i, 3, "%02x", d.key[i]);
+    o["m"] = macText(d.mac, false);
+    o["k"] = String(k);
+    o["n"] = d.name;
+    if (d.psu) o["p"] = 1;
+    o["i"] = d.instance;
+  }
+  String s;
+  serializeJson(doc, s);
+  prefs.putBytes("devices", s.c_str(), s.length());
+}
+
+static void loadConfig() {
+  prefs.begin("brygga", false);
+  wifiSsid = prefs.getString("ssid", "");
+  wifiPass = prefs.getString("pass", "");
+  cerboManual = prefs.getString("cerbo", "");
+  n2kOn = prefs.getBool("n2k", false);
+  size_t n = prefs.getBytesLength("devices");
+  if (!n) return;
+  std::vector<char> buf(n);
+  prefs.getBytes("devices", buf.data(), n);
+  JsonDocument doc;
+  if (deserializeJson(doc, buf.data(), n)) return;
+  for (JsonObject o : doc.as<JsonArray>()) {
+    Device d;
+    if (!parseMac(o["m"] | "", d.mac) || !parseHex(o["k"] | "", d.key, 16)) continue;
+    d.name = o["n"] | "";
+    d.psu = (o["p"] | 0) == 1;
+    d.instance = o["i"].is<int>() ? o["i"].as<int>() : freeInstance();  // saved by 1.1.0: none yet
+    devices.push_back(d);
+    if (devices.size() >= MAX_DEVICES) break;
+  }
+}
+
+// ------------------------------------------------------------- bluetooth ----
+
+static void heard(const NimBLEAdvertisedDevice* dev) {
+  // A device may send several manufacturer blocks; find Victron's
+  const uint8_t* m = nullptr;
+  size_t len = 0;
+  std::string data;
+  for (uint8_t i = 0; i < dev->getManufacturerDataCount(); i++) {
+    data = dev->getManufacturerData(i);
+    if (data.size() >= 6 && (uint8_t)data[0] == (VICTRON_COMPANY_ID & 0xFF) &&
+        (uint8_t)data[1] == (VICTRON_COMPANY_ID >> 8)) {
+      m = (const uint8_t*)data.data() + 2;
+      len = data.size() - 2;
+      break;
+    }
+  }
+  vble::Header h;
+  // Only 0x10 is a product advertisement. Devices in a VE.Smart network also send 0x02
+  // packets, which are not instant readout.
+  if (!m || !vble::parseHeader(m, len, h)) return;
+
+  uint64_t mac = (uint64_t)dev->getAddress();
+  uint32_t now = millis();
+  if (!now) now = 1;
+
+  std::lock_guard<std::mutex> lock(seenMutex);
+  Seen* slot = nullptr;
+  for (auto& s : seen)
+    if (s.mac == mac) { slot = &s; break; }
+  if (!slot) {  // a free place, otherwise the one that has been silent the longest
+    for (auto& s : seen) {
+      if (!s.mac) { slot = &s; break; }
+      if (!slot || now - s.last > now - slot->last) slot = &s;
+    }
+    if (slot->mac && now - slot->last < 10000) return;  // a crowded marina
+    *slot = Seen();
+    slot->mac = mac;
+  }
+  slot->rssi = dev->getRSSI();
+  slot->last = now;
+  slot->pid = h.productId;
+  if (h.readout) {
+    vble::Samples& q = slot->samples;
+    size_t n = len > sizeof(q.raw[0]) ? sizeof(q.raw[0]) : len;
+    if (q.count && (q.raw[0][4] != h.recordType || q.raw[0][7] != h.keyCheck)) q.count = 0;  // new key
+    bool known = q.count && now - slot->sampledAt < 800;
+    for (int i = 0; i < q.count; i++) known |= !memcmp(q.raw[i] + 5, h.nonce, 2);
+    if (!known) {
+      if (q.count == vble::MAX_SAMPLES) {
+        memmove(q.raw[0], q.raw[1], sizeof(q.raw[0]) * (vble::MAX_SAMPLES - 1));
+        memmove(q.len, q.len + 1, vble::MAX_SAMPLES - 1);
+        q.count--;
+      }
+      memcpy(q.raw[q.count], m, n);
+      q.len[q.count++] = n;
+      slot->sampledAt = now;
+    }
+    slot->len = len > sizeof(slot->raw) ? sizeof(slot->raw) : len;
+    memcpy(slot->raw, m, slot->len);
+    slot->recordType = h.recordType;
+    slot->lastReadout = now;
+    slot->fresh = true;
+  }
+  std::string name = dev->getName();
+  if (!name.empty()) strlcpy(slot->name, name.c_str(), sizeof(slot->name));
+}
+
+class ScanCallbacks : public NimBLEScanCallbacks {
+  void onDiscovered(const NimBLEAdvertisedDevice* dev) override { heard(dev); }
+  void onResult(const NimBLEAdvertisedDevice* dev) override { heard(dev); }  // with the name
+};
+static ScanCallbacks scanCallbacks;
+
+static bool bleUp = false;
+static void startScan() {
+  if (!bleUp) return;
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  if (scan->isScanning()) scan->stop();
+  scan->setScanCallbacks(&scanCallbacks, true);
+  scan->setActiveScan(true);  // the device name comes in the scan response
+  scan->setMaxResults(0);
+  scan->setInterval(100);
+  scan->setWindow(apOn ? 25 : 60);  // WiFi shares the radio; our own network needs more of it
+  scan->start(0, false, true);
+}
+
+// ----------------------------------------------------------------- cerbo ----
+
+static void sendUdp(const String& s, bool broadcast) {
+  IPAddress to = broadcast ? WiFi.broadcastIP() : cerboIp;
+  if (!udp.beginPacket(to, UDP_PORT)) return;
+  udp.write((const uint8_t*)s.c_str(), s.length());
+  udp.endPacket();
+}
+
+static void sendHello() {
+  JsonDocument doc;
+  doc["v"] = 1;
+  doc["t"] = "hello";
+  doc["gw"] = gwId;
+  doc["fw"] = FW_VERSION;
+  String s;
+  serializeJson(doc, s);
+  sendUdp(s, !cerboKnown);
+}
+
+static void receiveAcks() {
+  static char buf[2048];
+  while (int n = udp.parsePacket()) {
+    n = udp.read((uint8_t*)buf, sizeof(buf));
+    JsonDocument doc;
+    if (n <= 0 || deserializeJson(doc, (const char*)buf, n)) continue;
+    if ((doc["v"] | 0) != 1 || strcmp(doc["t"] | "", "ack")) continue;
+    // Keep to one Cerbo: the configured one, or the first that answered
+    if (cerboKnown && udp.remoteIP() != cerboIp) continue;
+    if (!cerboKnown) {
+      cerboIp = udp.remoteIP();
+      cerboKnown = true;
+    }
+    lastAck = millis();
+    driverVersion = doc["drv"] | "";
+    venusVersion = doc["venus"] | "";
+    JsonObject st = doc["dev"];
+    for (auto& d : devices) {
+      JsonObject o = st[macText(d.mac, false)];
+      d.cerbo = o["s"] | "";
+      if (o["p"].is<const char*>()) d.product = o["p"].as<const char*>();
+    }
+  }
+}
+
+static bool cerboOnline() { return lastAck && millis() - lastAck < CERBO_LOST_MS; }
+
+static void aesCtr(const uint8_t* key, const uint8_t* nonce, const uint8_t* in, uint8_t* out, size_t n) {
+  uint8_t ctr[16] = {nonce[0], nonce[1]}, stream[16];
+  size_t off = 0;
+  mbedtls_aes_context aes;
+  mbedtls_aes_init(&aes);
+  mbedtls_aes_setkey_enc(&aes, key, 128);
+  mbedtls_aes_crypt_ctr(&aes, n, &off, ctr, stream, in, out);
+  mbedtls_aes_free(&aes);
+}
+
+static void startN2k() {
+  static unsigned long transmitted[n2k::PGN_COUNT + 1] = {};  // ends with 0
+  for (int i = 0; i < n2k::PGN_COUNT; i++) transmitted[i] = n2k::PGNS[i].pgn;
+  uint32_t unique = (uint32_t)(ESP.getEfuseMac() >> 16) & 0x1FFFFF;
+  // LEN 3 (150 mA): powered from the N2K bus via a 12-5 V converter, with WiFi peaks
+  n2kBus.SetProductInformation("VICTRON-BLE", 100, "Victron WiFi Bridge", FW_VERSION, "Victron WiFi Bridge", 3);
+  n2kBus.SetDeviceInformation(unique, 170, 35, 2046);  // battery, electrical generation
+  n2kBus.SetMode(tNMEA2000::N2km_ListenAndNode, prefs.getUChar("n2kaddr", 42));
+  n2kBus.EnableForward(false);
+  n2kBus.ExtendTransmitMessages(transmitted);
+  n2kBus.SetMsgHandler([](const tN2kMsg&) { n2kHeardAt = millis() | 1; });
+  n2kBus.Open();
+}
+
+static void serviceN2k() {
+  if (!n2kOn) return;
+  n2kBus.ParseMessages();
+  n2kBus.tick();
+  if (n2kBus.ReadResetAddressChanged()) prefs.putUChar("n2kaddr", n2kBus.GetN2kSource());
+}
+
+static void sendN2k(Device& d, const vble::Decoded& dec) {
+  uint32_t now = millis();
+  if (d.lastN2k && now - d.lastN2k < N2K_INTERVAL_MS) return;
+  d.lastN2k = now | 1;
+  static uint8_t sid = 0;
+  static tN2kMsg msgs[n2k::MAX_MSG];
+  sid = (sid + 1) % 250;
+  int n = n2k::build(dec, d.instance, sid, msgs);
+  d.pgns = 0;
+  for (int i = 0; i < n; i++) {
+    int p = n2k::pgnIndex(msgs[i].PGN);
+    if (p >= 0) d.pgns |= 1 << p;  // also when NMEA 2000 is off: the page shows what could be sent
+    if (!n2kOn || !n2kBus.SendMsg(msgs[i])) continue;
+    n2kSent++;
+    if (p < 0) continue;
+    n2kCount[p]++;
+    n2kLast[p] = now | 1;
+  }
+}
+
+static void serviceDevices() {
+  uint32_t now = millis();
+  for (auto& d : devices) {
+    if (d.lastSent && now - d.lastSent < SEND_INTERVAL_MS) continue;
+    Seen s;
+    {
+      std::lock_guard<std::mutex> lock(seenMutex);
+      Seen* p = nullptr;
+      for (auto& x : seen)
+        if (x.mac == d.mac) p = &x;
+      if (!p || !p->fresh) continue;
+      p->fresh = false;
+      s = *p;
+    }
+    vble::Header h;
+    if (!vble::parseHeader(s.raw, s.len, h) || !h.readout) continue;
+    d.wrongKey = h.keyCheck != d.key[0];
+    if (d.wrongKey) continue;
+
+    uint8_t plain[32];
+    aesCtr(d.key, h.nonce, h.payload, plain, h.payloadLen);
+    vble::Decoded dec;
+    bool psu = d.psu;
+    if (!vble::decode(h.recordType, plain, h.payloadLen, psu, dec)) continue;
+    if (psu != d.psu) {
+      d.psu = psu;
+      saveDevices();
+    }
+    d.role = dec.role;
+    d.values = dec.json();
+    d.lastOk = d.lastSent = now ? now : 1;
+    sendN2k(d, dec);
+
+    if (!udpOn || !cerboKnown) continue;
+    JsonDocument doc;
+    doc["v"] = 1;
+    doc["t"] = "dev";
+    doc["gw"] = gwId;
+    doc["mac"] = macText(d.mac, false);
+    doc["pid"] = h.productId;
+    doc["rt"] = h.recordType;
+    doc["role"] = dec.role;
+    doc["name"] = d.name;
+    doc["rssi"] = s.rssi;
+    doc["d"] = serialized(d.values);
+    String out;
+    serializeJson(doc, out);
+    sendUdp(out, false);
+  }
+}
+
+// -------------------------------------------------------------- web page ----
+
+static void sendJson(int code, JsonDocument& doc) {
+  String s;
+  serializeJson(doc, s);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(code, "application/json", s);
+}
+
+static void reply(int code, const char* error = nullptr) {
+  JsonDocument doc;
+  if (error) doc["error"] = error;
+  else doc["ok"] = true;
+  sendJson(code, doc);
+}
+
+// Changes need a header that other web sites cannot send from the user's browser
+static bool guarded() {
+  if (server.header("X-Brygga") == "1") return true;
+  reply(403, "Request not allowed");
+  return false;
+}
+
+static void handleStatus() {
+  uint32_t now = millis();
+  JsonDocument doc;
+  doc["fw"] = FW_VERSION;
+  doc["up"] = now / 1000;
+  JsonObject w = doc["wifi"].to<JsonObject>();
+  bool sta = WiFi.status() == WL_CONNECTED;
+  w["ok"] = sta;
+  w["ssid"] = wifiSsid;
+  if (sta) {
+    w["ip"] = WiFi.localIP().toString();
+    w["rssi"] = WiFi.RSSI();
+  }
+  w["ap"] = apOn;
+  netupd::json(doc["net"].to<JsonObject>());
+  JsonObject c = doc["cerbo"].to<JsonObject>();
+  c["ok"] = cerboOnline();
+  c["manual"] = cerboManual;
+  if (cerboKnown) c["ip"] = cerboIp.toString();
+  c["drv"] = driverVersion;
+  c["venus"] = venusVersion;
+
+  JsonObject b = doc["n2k"].to<JsonObject>();
+  b["on"] = n2kOn;
+  b["tx"] = CAN_TX;
+  b["rx"] = CAN_RX;
+  b["sent"] = n2kSent;
+  b["heard"] = n2kHeardAt && now - n2kHeardAt < 30000;
+  b["next"] = freeInstance();
+  JsonArray pg = b["pgn"].to<JsonArray>();
+  for (int i = 0; i < n2k::PGN_COUNT; i++) {
+    const n2k::PgnInfo& x = n2k::PGNS[i];
+    JsonObject o = pg.add<JsonObject>();
+    o["p"] = x.pgn;
+    o["name"] = x.name;
+    o["en"] = x.english;
+    o["f"] = x.fields;
+    o["from"] = x.devices;
+    o["sent"] = n2kCount[i];
+    if (n2kLast[i]) o["age"] = (now - n2kLast[i]) / 1000;
+  }
+
+  static Seen copy[MAX_SEEN];
+  {
+    std::lock_guard<std::mutex> lock(seenMutex);
+    memcpy((void*)copy, (const void*)seen, sizeof(copy));
+  }
+  JsonArray a = doc["dev"].to<JsonArray>();
+  for (auto& d : devices) {
+    JsonObject o = a.add<JsonObject>();
+    o["mac"] = macText(d.mac, true);
+    o["name"] = d.name;
+    o["product"] = d.product;
+    o["role"] = d.role;
+    o["inst"] = d.instance;
+    o["wrongKey"] = d.wrongKey;
+    o["cerbo"] = cerboOnline() ? d.cerbo : String("");
+    if (d.lastOk) {
+      o["age"] = (now - d.lastOk) / 1000;
+      o["d"] = serialized(d.values);
+      JsonArray p = o["pgn"].to<JsonArray>();
+      for (int i = 0; i < n2k::PGN_COUNT; i++)
+        if (d.pgns & 1 << i) p.add(n2k::PGNS[i].pgn);
+    }
+    for (auto& s : copy)
+      if (s.mac == d.mac) {
+        o["rssi"] = s.rssi;
+        o["heard"] = (now - s.last) / 1000;
+        o["readout"] = s.lastReadout != 0;
+        o["type"] = vble::typeName(s.recordType);
+        o["supported"] = !s.lastReadout || vble::supported(s.recordType);
+      }
+  }
+  JsonArray n = doc["near"].to<JsonArray>();
+  for (auto& s : copy) {
+    if (!s.mac || findDevice(s.mac) || now - s.last > 120000) continue;
+    JsonObject o = n.add<JsonObject>();
+    o["mac"] = macText(s.mac, true);
+    o["name"] = s.name;
+    o["rssi"] = s.rssi;
+    o["readout"] = s.lastReadout != 0;
+    if (s.lastReadout) {
+      o["type"] = vble::typeName(s.recordType);
+      o["supported"] = vble::supported(s.recordType);
+    }
+  }
+  sendJson(200, doc);
+}
+
+static void handleDeviceSave() {
+  if (!guarded()) return;
+  uint64_t mac;
+  if (!parseMac(server.arg("mac"), mac)) return reply(400, "The MAC address must have 12 characters, 0-9 and A-F.");
+  Device* d = findDevice(mac);
+  String keyText = server.arg("key");
+  keyText.trim();
+  uint8_t key[16];
+  if (keyText.length() || !d) {
+    if (!parseHex(keyText, key, 16)) return reply(400, "The key must have 32 characters, 0-9 and A-F.");
+    std::lock_guard<std::mutex> lock(seenMutex);
+    for (auto& s : seen)
+      if (s.mac == mac && s.lastReadout && s.raw[7] != key[0])
+        return reply(400, "The key does not belong to this device. Copy it again in VictronConnect.");
+  }
+  int instance = -1;
+  if (server.arg("inst").length()) {
+    instance = server.arg("inst").toInt();
+    if (instance < 0 || instance > 250 || (!instance && server.arg("inst") != "0"))
+      return reply(400, "The instance must be a number between 0 and 250.");
+    for (auto& x : devices)
+      if (x.instance == instance && x.mac != mac) return reply(400, "That instance is already used by another device here.");
+  }
+  if (!d) {
+    if (devices.size() >= MAX_DEVICES) return reply(400, "The bridge handles at most 16 devices.");
+    if (instance < 0) instance = freeInstance();
+    devices.emplace_back();
+    d = &devices.back();
+    d->mac = mac;
+    memcpy(d->key, key, 16);
+  } else if (keyText.length()) {
+    memcpy(d->key, key, 16);
+  }
+  d->wrongKey = false;
+  if (instance >= 0) d->instance = instance;
+  d->name = server.arg("name");
+  d->name.trim();
+  if (d->name.length() > 32) d->name.remove(32);
+  saveDevices();
+  reply(200);
+}
+
+// A key read from a screenshot: which device does it belong to, and was it read correctly?
+// key = 32 hex digits, alt = "5:8,17:b" (other possible characters), mac = as read, may be wrong
+static void handleMatch() {
+  if (!guarded()) return;
+  uint8_t read[16];
+  if (!parseHex(server.arg("key"), read, 16)) return reply(400, "Could not read the key.");
+  uint64_t readMac = 0;
+  parseMac(server.arg("mac"), readMac);
+  vble::Alt alts[10];
+  int n = 0;
+  String a = server.arg("alt");
+  for (int i = 0; i < (int)a.length() && n < 10;) {
+    int end = a.indexOf(',', i), colon = a.indexOf(':', i);
+    if (end < 0) end = a.length();
+    if (colon > i && colon + 1 < end) {
+      int pos = a.substring(i, colon).toInt(), v = hexVal(a[colon + 1]);
+      if (pos >= 0 && pos < 32 && v >= 0) alts[n++] = {(uint8_t)pos, (uint8_t)v};
+    }
+    i = end + 1;
+  }
+  static Seen copy[MAX_SEEN];
+  {
+    std::lock_guard<std::mutex> lock(seenMutex);
+    memcpy((void*)copy, (const void*)seen, sizeof(copy));
+  }
+  JsonDocument doc;
+  const Seen* hit = nullptr;
+  const char* state = "silent";  // the device is not heard at all
+  uint8_t best[16];
+  memcpy(best, read, 16);
+  for (auto& s : copy) {
+    if (!s.mac || !s.samples.count) {
+      if (s.mac && s.mac == readMac) state = "off";  // heard, but instant readout is switched off
+      continue;
+    }
+    uint8_t k[16];
+    memcpy(k, read, 16);
+    vble::Match m = vble::repairKey(k, alts, n, s.samples, aesCtr);
+    if (m == vble::MATCH_OK) {
+      hit = &s;
+      state = "ok";
+      memcpy(best, k, 16);
+      break;
+    }
+    if (s.mac == readMac || m == vble::MATCH_UNSURE) {
+      hit = &s;
+      // wait: more adverts are needed. wrong: this device does not use this key.
+      state = m == vble::MATCH_UNSURE || !vble::supported(s.recordType) || s.samples.count < 2 ? "wait" : "wrong";
+    }
+  }
+  doc["state"] = state;
+  char text[33];
+  for (int i = 0; i < 16; i++) snprintf(text + 2 * i, 3, "%02x", best[i]);
+  doc["key"] = text;
+  uint64_t mac = hit ? hit->mac : readMac;
+  if (mac) {
+    doc["mac"] = macText(mac, true);
+    if (Device* d = findDevice(mac)) {
+      doc["known"] = true;
+      doc["name"] = d->name;
+    } else if (hit) {
+      doc["name"] = hit->name;
+    }
+  }
+  if (hit) doc["type"] = vble::typeName(hit->recordType);
+  if (hit) doc["supported"] = vble::supported(hit->recordType);
+  sendJson(200, doc);
+}
+
+static void handleDeviceDelete() {
+  if (!guarded()) return;
+  uint64_t mac;
+  if (parseMac(server.arg("mac"), mac))
+    for (size_t i = 0; i < devices.size(); i++)
+      if (devices[i].mac == mac) {
+        devices.erase(devices.begin() + i);
+        saveDevices();
+        break;
+      }
+  reply(200);
+}
+
+static void handleWifiScan() {
+  int n = WiFi.scanComplete();
+  JsonDocument doc;
+  if (n == WIFI_SCAN_FAILED) WiFi.scanNetworks(true);
+  doc["busy"] = n < 0;
+  JsonArray a = doc["nets"].to<JsonArray>();
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    bool dup = ssid.isEmpty();
+    for (JsonObject o : a) dup |= ssid == (o["ssid"] | "");
+    if (dup) continue;
+    JsonObject o = a.add<JsonObject>();
+    o["ssid"] = ssid;
+    o["rssi"] = WiFi.RSSI(i);
+  }
+  if (n >= 0) WiFi.scanDelete();
+  sendJson(200, doc);
+}
+
+static void handleWifiSave() {
+  if (!guarded()) return;
+  String ssid = server.arg("ssid"), pass = server.arg("pass");
+  if (ssid.isEmpty() || ssid.length() > 32) return reply(400, "Choose a network.");
+  if (pass.length() && (pass.length() < 8 || pass.length() > 63))
+    return reply(400, "The WiFi password must have 8-63 characters.");
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  reply(200);
+  restartAt = millis() + 1000;
+}
+
+static void handleCerboSave() {
+  if (!guarded()) return;
+  String ip = server.arg("ip");
+  ip.trim();
+  IPAddress parsed;
+  if (ip.length() && !parsed.fromString(ip)) return reply(400, "Type an IP address, for example 192.168.1.50.");
+  cerboManual = ip;
+  prefs.putString("cerbo", ip);
+  cerboKnown = ip.length() > 0;
+  if (cerboKnown) cerboIp = parsed;
+  lastAck = 0;
+  lastHello = 0;
+  reply(200);
+}
+
+static void handleN2kSave() {
+  if (!guarded()) return;
+  bool on = server.arg("on") == "1";
+  prefs.putBool("n2k", on);
+  reply(200);
+  if (on != n2kOn) restartAt = millis() + 1000;
+}
+
+static bool updateAllowed = false;
+static void handleUpdateChunk() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    updateAllowed = server.header("X-Brygga") == "1" && !netupd::bleHold();
+    if (updateAllowed) {
+      if (bleUp) NimBLEDevice::getScan()->stop();
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (updateAllowed && !Update.hasError()) Update.write(up.buf, up.currentSize);
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (updateAllowed) Update.end(true);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    if (updateAllowed) Update.abort();
+    startScan();
+  }
+}
+static void handleUpdateDone() {
+  if (!guarded()) return;
+  if (Update.hasError() || !Update.isFinished()) {
+    startScan();
+    return reply(400, "The file could not be installed. Choose the right update file for your board.");
+  }
+  reply(200);
+  restartAt = millis() + 1000;
+}
+
+static void handleUpdateCheck() {
+  if (!guarded()) return;
+  if (WiFi.status() != WL_CONNECTED) return reply(400, "The bridge is not connected to a network with internet.");
+  netupd::checkNow();
+  reply(200);
+}
+static void handleUpdateOnline() {
+  if (!guarded()) return;
+  if (WiFi.status() != WL_CONNECTED) return reply(400, "The bridge is not connected to a network with internet.");
+  if (!netupd::install()) return reply(400, "No newer version is known. Check for updates first.");
+  reply(200);
+}
+
+static void setupWeb() {
+  static const char* headers[] = {"X-Brygga"};
+  server.collectHeaders(headers, 1);
+  server.on("/", HTTP_GET, [] {
+    server.sendHeader("Cache-Control", "no-cache");
+    server.sendHeader("Content-Encoding", "gzip");
+    server.send_P(200, "text/html; charset=utf-8", (const char*)INDEX_GZ, sizeof(INDEX_GZ));
+  });
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/device", HTTP_POST, handleDeviceSave);
+  server.on("/api/match", HTTP_POST, handleMatch);
+  server.on("/api/device/delete", HTTP_POST, handleDeviceDelete);
+  server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+  server.on("/api/wifi", HTTP_POST, handleWifiSave);
+  server.on("/api/cerbo", HTTP_POST, handleCerboSave);
+  server.on("/api/n2k", HTTP_POST, handleN2kSave);
+  server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateChunk);
+  server.on("/api/update/check", HTTP_POST, handleUpdateCheck);
+  server.on("/api/update/online", HTTP_POST, handleUpdateOnline);
+  server.onNotFound([] {  // also makes phones open the page when they join our network
+    server.sendHeader("Location", apOn ? "http://192.168.4.1/" : "/");
+    server.send(302, "text/plain", "");
+  });
+  server.begin();
+}
+
+// ------------------------------------------------------------------ wifi ----
+
+// Many ESP32-C3 Super Mini boards cannot connect at full WiFi power (antenna matching and
+// supply). They start at 8.5 dBm; every other attempt uses full power, for boards that can.
+static void setWifiPower(bool full) {
+#ifdef WEAK_WIFI_SUPPLY
+  WiFi.setTxPower(full ? WIFI_POWER_19_5dBm : WIFI_POWER_8_5dBm);
+#else
+  (void)full;
+#endif
+}
+
+static void startAp() {
+  if (apOn) return;
+  apOn = true;
+  // No constant reconnecting: it would keep hopping away from our own network's channel
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect();
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  setWifiPower(false);
+  dns.start(53, "*", WiFi.softAPIP());
+  startScan();
+}
+
+static void stopAp() {
+  if (!apOn) return;
+  apOn = false;
+  dns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  startScan();
+}
+
+static void serviceWifi() {
+  uint32_t now = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    staLostAt = 0;
+    if (!staUpAt) {
+      staUpAt = now ? now : 1;
+      if (!apOn) WiFi.setAutoReconnect(true);
+      udpOn = udp.begin(UDP_PORT);
+      if (!mdnsOn) mdnsOn = MDNS.begin(HOSTNAME) && MDNS.addService("http", "tcp", 80);
+      lastHello = 0;
+    }
+    if (apOn && now - staUpAt > 30000) stopAp();
+    return;
+  }
+  staUpAt = 0;
+  if (udpOn) {
+    udp.stop();
+    udpOn = false;
+  }
+  if (!staLostAt) staLostAt = now ? now : 1;
+  if (wifiSsid.isEmpty()) return startAp();
+  if (now - staLostAt > AP_AFTER_MS) startAp();
+  // Searching for the WiFi disturbs our own network, so not while somebody uses it
+  if (now - staRetryAt > STA_RETRY_MS && !(apOn && WiFi.softAPgetStationNum())) {
+    staRetryAt = now;
+    static bool full = false;
+    full = !full && !apOn;
+    setWifiPower(full);
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  }
+}
+
+// ------------------------------------------------------------------ main ----
+
+void setup() {
+  Serial.begin(115200);
+  loadConfig();
+  if (cerboManual.length() && cerboIp.fromString(cerboManual)) cerboKnown = true;
+
+  WiFi.persistent(false);
+  WiFi.setHostname(HOSTNAME);
+  WiFi.mode(WIFI_STA);
+  gwId = WiFi.macAddress();
+  gwId.replace(":", "");
+  gwId.toLowerCase();
+  setWifiPower(false);
+  if (wifiSsid.length()) {
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    staRetryAt = millis();
+  }
+  NimBLEDevice::init("");
+  bleUp = true;
+  startScan();
+  setupWeb();
+  if (n2kOn) startN2k();
+  Serial.printf("\nVictron WiFi Bridge %s, %u devices\n", FW_VERSION, (unsigned)devices.size());
+}
+
+void loop() {
+  uint32_t now = millis();
+  if (restartAt && (int32_t)(now - restartAt) > 0) ESP.restart();
+
+  serviceWifi();
+  if (apOn) dns.processNextRequest();
+  server.handleClient();
+
+  if (udpOn) {
+    receiveAcks();
+    if (cerboManual.isEmpty() && cerboKnown && now - lastAck > CERBO_LOST_MS) cerboKnown = false;  // look again
+    if (!lastHello || now - lastHello > HELLO_INTERVAL_MS) {
+      lastHello = now ? now : 1;
+      sendHello();
+    }
+  }
+  serviceDevices();
+  serviceN2k();
+  netupd::service(WiFi.status() == WL_CONNECTED);
+  if (netupd::restartNeeded() && !restartAt) restartAt = now + 1500;
+  if (netupd::bleHold()) {
+    if (bleUp) {
+      NimBLEDevice::getScan()->stop();
+      NimBLEDevice::deinit(true);
+      bleUp = false;
+    }
+    netupd::bleIsOff(true);
+  } else if (!bleUp) {
+    netupd::bleIsOff(false);
+    NimBLEDevice::init("");
+    bleUp = true;
+    startScan();
+  }
+
+  static uint32_t scanCheck = 0;
+  if (now - scanCheck > 5000) {
+    scanCheck = now;
+    if (bleUp && !Update.isRunning() && !NimBLEDevice::getScan()->isScanning()) startScan();
+    static bool told = false;
+    if (WiFi.status() == WL_CONNECTED && !told) {
+      told = true;
+      Serial.printf("WiFi ok: http://%s/  or  http://%s.local/\n", WiFi.localIP().toString().c_str(), HOSTNAME);
+    }
+  }
+  delay(2);
+}
