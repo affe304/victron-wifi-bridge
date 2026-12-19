@@ -59,7 +59,10 @@ ol{padding-left:20px;margin:6px 0;font-size:14px;color:var(--dim)}
 <details><summary>NMEA 2000</summary><div>
 <p class="dim"><span data-t="Also sends the values to the boat's plotter. Needs a CAN board (SN65HVD230) on the ESP:"></span> <span class="mono" id="pins"></span>, 3V3 <span data-t="and"></span> GND.</p>
 <label class="chk"><input type="checkbox" id="nOn"> <span data-t="Send on NMEA 2000"></span></label>
-<p class="dim" id="nSt"></p><p class="dim mono" id="nCan" style="font-size:13px"></p><p class="err" id="nErr"></p><div class="row"><button class="main" id="nSave" data-t="Save"></button></div></div></details>
+<p class="dim" id="nSt"></p><p class="dim mono" id="nCan" style="font-size:13px"></p>
+<div id="nDiag" hidden><label><span data-t="CAN timing (diagnostics)"></span><select id="nTim"></select></label>
+<label class="chk"><input type="checkbox" id="nLom"> <span data-t="Listen only (sends nothing, disturbs nothing)"></span></label>
+<p class="dim mono" id="nNodes" style="font-size:13px;white-space:pre-wrap"></p></div><p class="err" id="nErr"></p><div class="row"><button class="main" id="nSave" data-t="Save"></button></div></div></details>
 <details><summary data-t="Update the bridge"></summary><div>
 <p class="dim" id="fw"></p><p id="upNet" style="font-size:14px"></p>
 <p class="err" id="nuErr"></p><div class="row"><button class="main" id="uNet" hidden></button><button id="uCheck" data-t="Check for update"></button></div>
@@ -91,6 +94,9 @@ const SV={
 'MAC address':'MAC-adress','Name on the Cerbo':'Namn på Cerbon','Instance on NMEA 2000':'Instans på NMEA 2000',
 'Open the device in VictronConnect.':'Öppna enheten i VictronConnect.','Tap the cog, then ⋮ and Product info.':'Tryck på kugghjulet, sedan ⋮ och Produktinfo.','Turn on Instant readout via Bluetooth.':'Slå på Instant readout via Bluetooth.','Tap Show and copy the encryption key.':'Tryck på Visa och kopiera krypteringsnyckeln.',
 'Cancel':'Avbryt',
+'CAN timing (diagnostics)':'CAN-tidsinställning (diagnos)','Listen only (sends nothing, disturbs nothing)':'Bara lyssna (sänder inget, stör inget)',
+'Sent OK: {0}. Lost arbitration: {1}. APB clock: {2} MHz.':'Sänt OK: {0}. Förlorad arbitrering: {1}. APB-klocka: {2} MHz.',
+'Another node uses our address {0}!':'En annan enhet använder vår adress {0}!','Heard:':'Hör:','address {0} ({1} msgs, PGN {2})':'adress {0} ({1} medd., PGN {2})','Hears no one.':'Hör ingen.',
 'CAN controller: {0}. Send errors {1}, receive errors {2}, bus errors {3}, waiting {4}, restarts {5}, address {6}.':'CAN-styrkrets: {0}. Sändfel {1}, mottagningsfel {2}, bussfel {3}, väntar {4}, omstarter {5}, adress {6}.',
 'stopped':'stoppad','running':'igång','bus off':'bortkopplad (bus off)','recovering':'återstartar',
 'Check for update':'Sök efter uppdatering','Or install from a file:':'Eller installera från en fil:','Install {0}':'Installera {0}',
@@ -177,7 +183,9 @@ function draw(){const s=S,w=s.wifi,c=s.cerbo,ok=s.dev.filter(x=>x.age!=null&&x.a
  set('cWifi',w.ok?'ok':'bad',w.ok?w.ssid:w.ssid?T('Cannot reach {0}',w.ssid):T('Not set up'));
  set('cGx',c.ok?'ok':s.n2k.on?'dim':'bad',c.ok?T('Connected'):T('Not found'));
  const ne=s.net||{};set('cNet',ne.inet?'ok':ne.inet===false?'warn':'dim',ne.inet?T('Internet')+' ✓':ne.inet===false?T('No internet'):w.ok?T('Checking internet …'):'');drawUpd();
- $('pins').textContent=T('CTX to GPIO{0}, CRX to GPIO{1}',s.n2k.tx,s.n2k.rx);const cn=s.n2k.can;$('nCan').textContent=cn?T('CAN controller: {0}. Send errors {1}, receive errors {2}, bus errors {3}, waiting {4}, restarts {5}, address {6}.',T(['stopped','running','bus off','recovering'][cn.state]||'?'),cn.txErr,cn.rxErr,cn.busErr,cn.waiting,cn.recoveries,cn.addr):'';$('nSt').textContent=!s.n2k.on?'':s.n2k.heard?T('The bridge hears other devices on the network.')+(s.n2k.sent?T(' Values are being sent.'):''):T('Hears no other devices on the network. Check the wiring and that the network has power.');
+ $('pins').textContent=T('CTX to GPIO{0}, CRX to GPIO{1}',s.n2k.tx,s.n2k.rx);const cn=s.n2k.can;$('nDiag').hidden=!cn;if(cn){if(!$('nTim').options.length){$('nTim').innerHTML=cn.timings.map((x,i)=>`<option value="${i}">${esc(x)}</option>`).join('');$('nTim').value=cn.timing;$('nLom').checked=cn.lom}
+ $('nNodes').textContent=T('Sent OK: {0}. Lost arbitration: {1}. APB clock: {2} MHz.',cn.txOk,cn.arb,cn.apb)+(cn.ownAddr?' '+T('Another node uses our address {0}!',cn.addr):'')+'\n'+(cn.nodes.length?T('Heard:')+' '+cn.nodes.map(x=>T('address {0} ({1} msgs, PGN {2})',x.src,x.n,x.pgn)).join(', '):T('Hears no one.'))}
+ $('nCan').textContent=cn?T('CAN controller: {0}. Send errors {1}, receive errors {2}, bus errors {3}, waiting {4}, restarts {5}, address {6}.',T(['stopped','running','bus off','recovering'][cn.state]||'?'),cn.txErr,cn.rxErr,cn.busErr,cn.waiting,cn.recoveries,cn.addr):'';$('nSt').textContent=!s.n2k.on?'':s.n2k.heard?T('The bridge hears other devices on the network.')+(s.n2k.sent?T(' Values are being sent.'):''):T('Hears no other devices on the network. Check the wiring and that the network has power.');
  $('hint').textContent=!w.ok?T('Start by connecting the bridge to the same WiFi as the Cerbo.'):!c.ok&&!s.n2k.on?T('No Cerbo answers. Is the driver installed on the Cerbo, and is it on the same network?'):!s.dev.length?T('Add your devices below.'):ne.newer?T('Version {0} is available. Install it under Settings, Update the bridge.',ne.latest):'';
  $('mine').innerHTML=s.dev.map(x=>{const[k,t]=state(x);return`<div class="item"><div><b>${esc(x.name||x.product||x.mac)}</b> <span class="dim">${esc(x.product||T(x.type||''))}${S.n2k.on?' · '+T('instance {0}',x.inst):''}</span>${x.d&&x.age<60?`<div class="val">${esc(sum(x.role,x.d))}</div>`:'<br>'}<span class="${k}" style="font-size:14px">${esc(t)}</span></div><button data-e="${esc(x.mac)}">${T('Edit')}</button></div>`}).join('')||`<p class="empty dim">${T('Nothing yet. Add devices below.')}</p>`;
  $('near').innerHTML=s.near.sort((a,b)=>b.rssi-a.rssi).map(x=>`<div class="item"><div><b>${esc(x.name||T(x.type||'Victron device'))}</b><br><span class="dim">${esc([x.name?T(x.type||''):'',x.mac,x.rssi+' dBm'].filter(y=>y).join(' · '))}</span>${x.readout?x.supported?'':`<br><span class="dim">${T('The type cannot be shown on the Cerbo')}</span>`:`<br><span class="warn" style="font-size:14px">${T('Instant readout is off')}</span>`}</div>${x.readout&&!x.supported?'':`<button data-a="${esc(x.mac)}">${T('Add')}</button>`}</div>`).join('')+`<div class="item"><span class="dim">${s.near.length?T('Missing a device?'):T('Looking for Victron devices …')}</span><button data-a="">${T('Type it in')}</button></div>`;
@@ -233,7 +241,7 @@ $('ssid').onchange=()=>$('otherBox').hidden=$('ssid').value!='*';
 let scanned=false;$('wBox').ontoggle=()=>{if($('wBox').open&&!scanned){scanned=true;scan()}};$('wScan').onclick=scan;
 $('wSave').onclick=()=>run('wSave','wErr',async()=>{const s=$('ssid').value=='*'?$('other').value:$('ssid').value;await post('/api/wifi',{ssid:s,pass:$('pass').value});$('wErr').textContent=T('Saved. The bridge restarts. Connect the phone to {0} and open http://victronbridge.local. If the network Victron-Bridge comes back, the password was wrong.',s)});
 $('gSave').onclick=()=>run('gSave','gErr',async()=>{await post('/api/cerbo',{ip:$('gx').value});$('gErr').textContent=T('Saved.')});
-$('nSave').onclick=()=>run('nSave','nErr',async()=>{await post('/api/n2k',{on:$('nOn').checked?1:0});$('nErr').textContent=T('Saved. If it changed, the bridge restarts.')});
+$('nSave').onclick=()=>run('nSave','nErr',async()=>{const o={on:$('nOn').checked?1:0};if(S.n2k.can){o.timing=$('nTim').value;o.lom=$('nLom').checked?1:0}await post('/api/n2k',o);$('nErr').textContent=T('Saved. If it changed, the bridge restarts.')});
 $('uCheck').onclick=()=>run('uCheck','nuErr',async()=>{await post('/api/update/check',{});setTimeout(tick,600)});
 $('uNet').onclick=()=>run('uNet','nuErr',async()=>{await post('/api/update/online',{});setTimeout(tick,600)});
 $('uGo').onclick=()=>run('uGo','uErr',async()=>{const f=$('bin').files[0];if(!f)throw Error(T('Choose a file first.'));$('uErr').textContent=T('Installing …');const d=new FormData();d.append('f',f);await post('/api/update',d);$('uErr').textContent=T('Done. The bridge restarts.')});

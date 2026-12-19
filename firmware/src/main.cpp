@@ -101,6 +101,10 @@ static String gwId;
 static bool n2kOn = false;
 static tNMEA2000_twai n2kBus((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX);
 static uint32_t n2kSent = 0, n2kHeardAt = 0;
+// Who the bridge hears on NMEA 2000 (diagnostics): source address, messages, last PGN
+struct HeardNode { uint8_t src; uint32_t count, lastPgn, last; };
+static HeardNode heardNodes[24];
+static uint32_t ownAddrHeard = 0;  // messages from another node using our address
 static uint32_t n2kCount[n2k::PGN_COUNT] = {}, n2kLast[n2k::PGN_COUNT] = {};  // per message
 constexpr uint8_t FIRST_INSTANCE = 10;       // clear of the engine batteries, usually 0 and 1
 constexpr uint32_t N2K_INTERVAL_MS = 1400;   // the standard says 1.5 s
@@ -355,7 +359,24 @@ static void startN2k() {
   n2kBus.SetMode(tNMEA2000::N2km_ListenAndNode, prefs.getUChar("n2kaddr", 42));
   n2kBus.EnableForward(false);
   n2kBus.ExtendTransmitMessages(transmitted);
-  n2kBus.SetMsgHandler([](const tN2kMsg&) { n2kHeardAt = millis() | 1; });
+  n2kBus.SetMsgHandler([](const tN2kMsg& m) {
+    uint32_t now = millis() | 1;
+    n2kHeardAt = now;
+    if (m.Source == n2kBus.GetN2kSource()) ownAddrHeard++;
+    HeardNode* slot = nullptr;
+    for (auto& h : heardNodes)
+      if (h.count && h.src == m.Source) { slot = &h; break; }
+    if (!slot)
+      for (auto& h : heardNodes)
+        if (!h.count || (!slot && now - h.last > 60000)) { slot = &h; break; }
+    if (!slot) return;
+    if (slot->src != m.Source || !slot->count) *slot = HeardNode{m.Source, 0, 0, 0};
+    slot->count++;
+    slot->lastPgn = m.PGN;
+    slot->last = now;
+  });
+  n2kBus.setTiming(prefs.getUChar("n2ktim", 0));
+  n2kBus.setListenOnly(prefs.getBool("n2klom", false));
   n2kBus.Open();
 }
 
@@ -498,6 +519,23 @@ static void handleStatus() {
     c["txFailed"] = n2kBus.txFailed;
     c["recoveries"] = n2kBus.recoveries;
     c["addr"] = n2kBus.GetN2kSource();
+    c["txOk"] = n2kBus.txOk;
+    c["arb"] = n2kBus.arbAlerts;
+    c["timing"] = n2kBus.timing;
+    c["lom"] = n2kBus.listenOnly();
+    c["apb"] = (uint32_t)(getApbFrequency() / 1000000);
+    c["ownAddr"] = ownAddrHeard;
+    JsonArray tn = c["timings"].to<JsonArray>();
+    for (int i = 0; i < tNMEA2000_twai::TIMINGS; i++) tn.add(tNMEA2000_twai::timingName(i));
+    JsonArray hn = c["nodes"].to<JsonArray>();
+    for (auto& h : heardNodes) {
+      if (!h.count || now - h.last > 60000) continue;
+      JsonObject o = hn.add<JsonObject>();
+      o["src"] = h.src;
+      o["n"] = h.count;
+      o["pgn"] = h.lastPgn;
+      o["age"] = (now - h.last) / 1000;
+    }
   }
   b["next"] = freeInstance();
   JsonArray pg = b["pgn"].to<JsonArray>();
@@ -734,6 +772,18 @@ static void handleN2kSave() {
   if (!guarded()) return;
   bool on = server.arg("on") == "1";
   prefs.putBool("n2k", on);
+  if (server.hasArg("timing")) {  // diagnostics: applied at once, no restart
+    int t = server.arg("timing").toInt();
+    if (t >= 0 && t < tNMEA2000_twai::TIMINGS) {
+      prefs.putUChar("n2ktim", t);
+      n2kBus.setTiming(t);
+    }
+  }
+  if (server.hasArg("lom")) {
+    bool l = server.arg("lom") == "1";
+    prefs.putBool("n2klom", l);
+    n2kBus.setListenOnly(l);
+  }
   reply(200);
   if (on != n2kOn) restartAt = millis() + 1000;
 }
