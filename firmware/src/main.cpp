@@ -23,7 +23,13 @@
 
 #include "key_match.h"
 #include "mbedtls/aes.h"
+#if defined(N2K_ESP32_REG)
+#include "n2k_esp32/NMEA2000_esp32x.h"  // the calibrator's register driver (classic ESP32)
+using N2kBus = tNMEA2000_esp32;
+#else
 #include "NMEA2000_twai.h"
+using N2kBus = tNMEA2000_twai;
+#endif
 #include "fw_version.h"
 #include "net_update.h"
 #include "n2k_map.h"
@@ -99,7 +105,7 @@ static String gwId;
 
 // NMEA 2000 is off until it is switched on from the web page: it needs a CAN board
 static bool n2kOn = false;
-static tNMEA2000_twai n2kBus((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX);
+static N2kBus n2kBus((gpio_num_t)CAN_TX, (gpio_num_t)CAN_RX);
 static uint32_t n2kSent = 0, n2kHeardAt = 0;
 // Who the bridge hears on NMEA 2000 (diagnostics): source address, messages, last PGN
 struct HeardNode { uint8_t src; uint32_t count, lastPgn, last; };
@@ -527,7 +533,7 @@ static void handleStatus() {
     c["apb"] = (uint32_t)(getApbFrequency() / 1000000);
     c["ownAddr"] = ownAddrHeard;
     JsonArray tn = c["timings"].to<JsonArray>();
-    for (int i = 0; i < tNMEA2000_twai::TIMINGS; i++) tn.add(tNMEA2000_twai::timingName(i));
+    for (int i = 0; i < N2kBus::TIMINGS; i++) tn.add(N2kBus::timingName(i));
     JsonArray hn = c["nodes"].to<JsonArray>();
     for (auto& h : heardNodes) {
       if (!h.count || now - h.last > 60000) continue;
@@ -775,7 +781,7 @@ static void handleN2kSave() {
   prefs.putBool("n2k", on);
   if (server.hasArg("timing")) {  // diagnostics: applied at once, no restart
     int t = server.arg("timing").toInt();
-    if (t >= 0 && t < tNMEA2000_twai::TIMINGS) {
+    if (t >= 0 && t < N2kBus::TIMINGS) {
       prefs.putUChar("n2ktim", t);
       n2kBus.setTiming(t);
     }
