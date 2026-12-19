@@ -33,6 +33,9 @@ public:
     install();
   }
   int timing = 0;
+  void setPins(gpio_num_t tx, gpio_num_t rx) { if (!installed) { txPin = tx; rxPin = rx; } }  // before Open()
+  int txGpio() const { return txPin; }
+  int rxGpio() const { return rxPin; }
   bool listenOnly() const { return lom; }
 
   // Anropas ofta: återställer efter "bus off" (t.ex. kortslutning eller ingen annan nod) och efter stopp

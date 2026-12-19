@@ -375,6 +375,7 @@ static void startN2k() {
     slot->lastPgn = m.PGN;
     slot->last = now;
   });
+  n2kBus.setPins((gpio_num_t)prefs.getUChar("n2ktx", CAN_TX), (gpio_num_t)prefs.getUChar("n2krx", CAN_RX));
   n2kBus.setTiming(prefs.getUChar("n2ktim", 0));
   n2kBus.setListenOnly(prefs.getBool("n2klom", false));
   n2kBus.Open();
@@ -505,8 +506,8 @@ static void handleStatus() {
 
   JsonObject b = doc["n2k"].to<JsonObject>();
   b["on"] = n2kOn;
-  b["tx"] = CAN_TX;
-  b["rx"] = CAN_RX;
+  b["tx"] = n2kBus.txGpio();
+  b["rx"] = n2kBus.rxGpio();
   b["sent"] = n2kSent;
   b["heard"] = n2kHeardAt && now - n2kHeardAt < 30000;
   if (n2kOn) {  // the CAN controller's own view, for finding wiring faults
@@ -777,6 +778,15 @@ static void handleN2kSave() {
     if (t >= 0 && t < tNMEA2000_twai::TIMINGS) {
       prefs.putUChar("n2ktim", t);
       n2kBus.setTiming(t);
+    }
+  }
+  if (server.hasArg("tx") && server.hasArg("rx")) {  // other pins: applied after a restart
+    int tx = server.arg("tx").toInt(), rx = server.arg("rx").toInt();
+    if (tx < 0 || rx < 0 || tx > 48 || rx > 48 || tx == rx) return reply(400, "Choose two different pins.");
+    if (tx != n2kBus.txGpio() || rx != n2kBus.rxGpio()) {
+      prefs.putUChar("n2ktx", tx);
+      prefs.putUChar("n2krx", rx);
+      restartAt = millis() + 1000;
     }
   }
   if (server.hasArg("lom")) {
