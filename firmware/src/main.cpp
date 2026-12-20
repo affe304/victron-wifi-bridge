@@ -968,6 +968,53 @@ void setup() {
   Serial.printf("\nVictron WiFi Bridge %s, %u devices\n", FW_VERSION, (unsigned)devices.size());
 }
 
+// Serial console (diagnostics without the web page): n = NMEA 2000 on, o = off, s = status.
+// While NMEA 2000 is on, a status line is also printed every 5 s.
+static void serialStatus() {
+  uint32_t now = millis();
+  Serial.printf("[%lus] wifi %s ssid=%s ip=%s gw=%s rssi=%d ap=%d heap=%u\n", (unsigned long)(now / 1000),
+                WiFi.status() == WL_CONNECTED ? "ok" : "down", WiFi.SSID().c_str(),
+                WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str(), WiFi.RSSI(), apOn,
+                (unsigned)ESP.getFreeHeap());
+  if (!n2kOn) {
+    Serial.println("  n2k off (send n to switch it on)");
+    return;
+  }
+  n2kBus.tick();
+  int nodes = 0;
+  for (auto& h : heardNodes)
+    if (h.count && now - h.last < 60000) nodes++;
+  Serial.printf("  n2k state=%d txErr=%u rxErr=%u busErr=%u txOk=%u waiting=%u addr=%u sent=%u nodes=%d",
+                (int)n2kBus.state, (unsigned)n2kBus.txErrors, (unsigned)n2kBus.rxErrors,
+                (unsigned)n2kBus.busErrors, (unsigned)n2kBus.txOk, (unsigned)n2kBus.waiting,
+                (unsigned)n2kBus.GetN2kSource(), (unsigned)n2kSent, nodes);
+#if defined(N2K_ESP32_REG)
+  Serial.printf(" kicks=%u", (unsigned)n2kBus.kicks);
+#endif
+  Serial.println();
+  for (auto& h : heardNodes)
+    if (h.count && now - h.last < 60000)
+      Serial.printf("    node %u: %u msgs, last pgn %u\n", h.src, (unsigned)h.count, (unsigned)h.lastPgn);
+}
+
+static void serviceSerial() {
+  while (Serial.available()) {
+    int c = Serial.read();
+    if (c == 'n' || c == 'o') {
+      prefs.putBool("n2k", c == 'n');
+      Serial.printf("NMEA 2000 %s, restarting\n", c == 'n' ? "on" : "off");
+      restartAt = millis() + 500;
+    } else if (c == 's') {
+      serialStatus();
+    }
+  }
+  static uint32_t last = 0;
+  if (n2kOn && millis() - last > 5000) {
+    last = millis();
+    serialStatus();
+  }
+}
+
 void loop() {
   uint32_t now = millis();
   if (restartAt && (int32_t)(now - restartAt) > 0) ESP.restart();
@@ -986,6 +1033,7 @@ void loop() {
   }
   serviceDevices();
   serviceN2k();
+  serviceSerial();
   netupd::service(WiFi.status() == WL_CONNECTED);
 
   static uint32_t scanCheck = 0;
