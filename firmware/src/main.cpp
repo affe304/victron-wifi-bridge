@@ -131,15 +131,15 @@ static String macText(uint64_t m, bool colons) {
 
 // The BOOT button, free after the start. Pressed 5 times quickly: factory reset.
 #if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
-constexpr int BOOT_PIN = 9;
+constexpr int BOOT_BUTTON = 9;
 #else
-constexpr int BOOT_PIN = 0;
+constexpr int BOOT_BUTTON = 0;
 #endif
 
 // May this pin drive (or read) the CAN board? Flash, PSRAM and USB pins would stop the chip or
 // its serial port, at every start, since the choice is kept.
 static bool usablePin(int p, bool output) {
-  if (p < 0 || p == BOOT_PIN || !GPIO_IS_VALID_GPIO(p) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(p))) return false;
+  if (p < 0 || p == BOOT_BUTTON || !GPIO_IS_VALID_GPIO(p) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(p))) return false;
 #if CONFIG_IDF_TARGET_ESP32
   if (p >= 6 && p <= 11) return false;  // SPI flash
   if (p == 1 || p == 3) return false;   // the serial port to the computer
@@ -872,7 +872,7 @@ static void serviceBootButton() {
   static uint32_t changedAt = 0, presses[5] = {};
   static uint8_t n = 0;
   uint32_t now = millis();
-  bool down = digitalRead(BOOT_PIN) == LOW;
+  bool down = digitalRead(BOOT_BUTTON) == LOW;
   if (down == wasDown || now - changedAt < 30) return;  // unchanged, or contact bounce
   wasDown = down;
   changedAt = now;
@@ -1027,7 +1027,7 @@ void setup() {
   // for it and hold up WiFi, Bluetooth and NMEA 2000. Lines nobody reads are dropped instead.
   Serial.setTxTimeoutMs(0);
 #endif
-  pinMode(BOOT_PIN, INPUT_PULLUP);
+  pinMode(BOOT_BUTTON, INPUT_PULLUP);
   loadConfig();
   if (cerboManual.length() && cerboIp.fromString(cerboManual)) cerboKnown = true;
 
