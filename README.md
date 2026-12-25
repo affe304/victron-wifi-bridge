@@ -74,7 +74,9 @@ Versionen står i `firmware/src/fw_version.h`; en release görs bara när den h�
 ## NMEA 2000 (från version 1.2.0)
 
 Bryggan kan också skicka värdena på båtens NMEA 2000-nät, med eller utan Cerbo. Avstängt från början:
-Inställningar, NMEA 2000 på bryggans sida. Kräver ett CAN-kort med SN65HVD230 (3,3 V).
+Inställningar, NMEA 2000 på bryggans sida. Kräver ett CAN-kort för 3,3 V, till exempel Adafruit CAN Pal
+(TJA1051T/3). Billiga SN65HVD230-kort har ofta kopierade kretsar som tar emot men inte kan sända
+(bussfel, "bus off"); så var det med Hailege-korten.
 
 | CAN-kortet | ESP32-C3 Super Mini | ESP32 DevKit | ESP32-S3 |
 |---|---|---|---|
@@ -90,9 +92,17 @@ Inställningar, NMEA 2000 på bryggans sida. Kräver ett CAN-kort med SN65HVD230
 - C3 Super Mini saknar ofta diod mellan USB och 5V-stiftet: ha inte USB-kabeln och omvandlaren inkopplade
   samtidigt.
 - Många CAN-kort har ett 120 ohms motstånd. Ta bort det: nätet har redan sina två avslutningar.
-- Varje enhet får ett eget instansnummer från 10 och uppåt, som kan ändras under Ändra.
+- Varje enhet får ett eget instansnummer från 0 och uppåt (från version 1.3.12; tidigare från 10), som kan
+  ändras under Ändra. Raymarine Axiom visar batterierna efter instans: 0 blir Batteri 1, 1 Batteri 2.
+  Instans 10 syns inte där. Har motorerna redan 0 och 1, välj lediga nummer.
+- Axiom listar bara det som anmäls som batteri. En SmartShunt inställd som DC-mätare skickas som
+  likströmskälla (omvandlare, sol, vind eller generator efter dess läge).
 - En inverter skickar bara batterispänningen. Ingångsspänningen på Orion skickas inte.
 - Har Cerbon "NMEA2000-out" påslaget på samma nät kan samma enhet komma två gånger. Välj en av dem.
+
+**Fabriksåterställning (från version 1.3.12).** Inställningar, Fabriksåterställning på sidan, eller tryck
+på BOOT-knappen 5 gånger inom 5 sekunder medan bryggan går. Allt raderas: WiFi, Cerbons adress, enheter
+med nycklar och NMEA 2000-inställningarna. Sedan öppnar bryggan sitt eget nät `Victron-Bridge`.
 
 **Meddelanden som bryggan kan skicka.** Från version 1.3.0 visas listan på bryggans sida, med vilka av
 dina enheter som ger varje meddelande. Den syns även när NMEA 2000 är avstängt.

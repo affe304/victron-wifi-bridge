@@ -106,9 +106,11 @@ static bool download(String& err) {
   static uint8_t buf[2048];
   int done = 0;
   uint32_t lastData = millis();
-  while (done < total && http.connected() && millis() - lastData < 20000) {
+  // The server may close the connection while the end of the file still waits in our buffer
+  while (done < total && millis() - lastData < 20000) {
     size_t n = in->available();
     if (!n) {
+      if (!http.connected()) break;
       delay(5);
       continue;
     }

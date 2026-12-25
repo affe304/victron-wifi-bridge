@@ -17,6 +17,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <driver/gpio.h>
 
 #include <mutex>
 #include <vector>
@@ -112,7 +113,9 @@ struct HeardNode { uint8_t src; uint32_t count, lastPgn, last; };
 static HeardNode heardNodes[24];
 static uint32_t ownAddrHeard = 0;  // messages from another node using our address
 static uint32_t n2kCount[n2k::PGN_COUNT] = {}, n2kLast[n2k::PGN_COUNT] = {};  // per message
-constexpr uint8_t FIRST_INSTANCE = 10;       // clear of the engine batteries, usually 0 and 1
+// Raymarine Axiom lists batteries by instance from 0 (Battery 1, 2, ...); one at 10 does not
+// show. Where engine gateways already use 0 and 1, the instance is changed on the page.
+constexpr uint8_t FIRST_INSTANCE = 0;
 constexpr uint32_t N2K_INTERVAL_MS = 1400;   // the standard says 1.5 s
 
 // --------------------------------------------------------------- helpers ----
@@ -124,6 +127,30 @@ static String macText(uint64_t m, bool colons) {
   snprintf(b, sizeof(b), colons ? "%02X:%02X:%02X:%02X:%02X:%02X" : "%02x%02x%02x%02x%02x%02x", x[0],
            x[1], x[2], x[3], x[4], x[5]);
   return b;
+}
+
+// The BOOT button, free after the start. Pressed 5 times quickly: factory reset.
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
+constexpr int BOOT_PIN = 9;
+#else
+constexpr int BOOT_PIN = 0;
+#endif
+
+// May this pin drive (or read) the CAN board? Flash, PSRAM and USB pins would stop the chip or
+// its serial port, at every start, since the choice is kept.
+static bool usablePin(int p, bool output) {
+  if (p < 0 || p == BOOT_PIN || !GPIO_IS_VALID_GPIO(p) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(p))) return false;
+#if CONFIG_IDF_TARGET_ESP32
+  if (p >= 6 && p <= 11) return false;  // SPI flash
+  if (p == 1 || p == 3) return false;   // the serial port to the computer
+#elif CONFIG_IDF_TARGET_ESP32C3
+  if (p >= 11 && p <= 17) return false;  // SPI flash
+  if (p == 18 || p == 19) return false;  // USB
+#elif CONFIG_IDF_TARGET_ESP32S3
+  if (p >= 26 && p <= 37) return false;  // SPI flash and PSRAM
+  if (p == 19 || p == 20) return false;  // USB
+#endif
+  return true;
 }
 
 static int hexVal(char c) {
@@ -294,7 +321,9 @@ static void startScan() {
   scan->setActiveScan(true);  // the device name comes in the scan response
   scan->setMaxResults(0);
   scan->setInterval(100);
-  scan->setWindow(apOn ? 25 : 60);  // WiFi shares the radio; our own network needs more of it
+  // WiFi shares the radio: a long scan window makes the web page and UDP to the Cerbo drop
+  // packets. With 45 % a device that advertises about once a second is still heard most seconds.
+  scan->setWindow(apOn ? 25 : 45);
   scan->start(0, false, true);
 }
 
@@ -381,7 +410,9 @@ static void startN2k() {
     slot->lastPgn = m.PGN;
     slot->last = now;
   });
-  n2kBus.setPins((gpio_num_t)prefs.getUChar("n2ktx", CAN_TX), (gpio_num_t)prefs.getUChar("n2krx", CAN_RX));
+  int tx = prefs.getUChar("n2ktx", CAN_TX), rx = prefs.getUChar("n2krx", CAN_RX);
+  if (!usablePin(tx, true) || !usablePin(rx, false) || tx == rx) tx = CAN_TX, rx = CAN_RX;  // saved by an older version
+  n2kBus.setPins((gpio_num_t)tx, (gpio_num_t)rx);
   n2kBus.setTiming(prefs.getUChar("n2ktim", 0));
   n2kBus.setListenOnly(prefs.getBool("n2klom", false));
   n2kBus.Open();
@@ -618,10 +649,12 @@ static void handleDeviceSave() {
   uint8_t key[16];
   if (keyText.length() || !d) {
     if (!parseHex(keyText, key, 16)) return reply(400, "The key must have 32 characters, 0-9 and A-F.");
-    std::lock_guard<std::mutex> lock(seenMutex);
-    for (auto& s : seen)
-      if (s.mac == mac && s.lastReadout && s.raw[7] != key[0])
-        return reply(400, "The key does not belong to this device. Copy it again in VictronConnect.");
+    bool foreign = false;
+    {
+      std::lock_guard<std::mutex> lock(seenMutex);  // not held while answering: Bluetooth waits for it
+      for (auto& s : seen) foreign |= s.mac == mac && s.lastReadout && s.raw[7] != key[0];
+    }
+    if (foreign) return reply(400, "The key does not belong to this device. Copy it again in VictronConnect.");
   }
   int instance = -1;
   if (server.arg("inst").length()) {
@@ -780,7 +813,7 @@ static void handleCerboSave() {
 
 static void handleN2kSave() {
   if (!guarded()) return;
-  bool on = server.arg("on") == "1";
+  bool on = server.hasArg("on") ? server.arg("on") == "1" : n2kOn;  // a request without it changes nothing
   prefs.putBool("n2k", on);
   if (server.hasArg("timing")) {  // diagnostics: applied at once, no restart
     int t = server.arg("timing").toInt();
@@ -791,7 +824,9 @@ static void handleN2kSave() {
   }
   if (server.hasArg("tx") && server.hasArg("rx")) {  // other pins: applied after a restart
     int tx = server.arg("tx").toInt(), rx = server.arg("rx").toInt();
-    if (tx < 0 || rx < 0 || tx > 48 || rx > 48 || tx == rx) return reply(400, "Choose two different pins.");
+    if (tx == rx) return reply(400, "Choose two different pins.");
+    if (!usablePin(tx, true) || !usablePin(rx, false))
+      return reply(400, "That pin cannot be used for the CAN board on this ESP.");
     if (tx != n2kBus.txGpio() || rx != n2kBus.rxGpio()) {
       prefs.putUChar("n2ktx", tx);
       prefs.putUChar("n2krx", rx);
@@ -805,6 +840,47 @@ static void handleN2kSave() {
   }
   reply(200);
   if (on != n2kOn) restartAt = millis() + 1000;
+}
+
+// Everything the bridge has saved: WiFi, Cerbo, devices and keys, NMEA 2000 settings
+static void factoryReset() {
+  prefs.clear();
+  Preferences p;
+  if (p.begin("netupd", false)) {
+    p.clear();
+    p.end();
+  }
+  Serial.println("Factory reset, restarting");
+  Serial.flush();
+  delay(200);
+  ESP.restart();
+}
+
+static uint32_t resetAt = 0;  // after the web page got its answer
+static void handleReset() {
+  if (!guarded()) return;
+  if (server.arg("sure") != "1") return reply(400, "Something went wrong");
+  reply(200);
+  resetAt = millis() + 1000;
+}
+
+// BOOT pressed 5 times within 5 s while running. Not "held down": a serial terminal can hold
+// GPIO0 low through a DevKit's auto-reset circuit, and holding it while starting opens the
+// chip's download mode instead.
+static void serviceBootButton() {
+  static bool wasDown = false;
+  static uint32_t changedAt = 0, presses[5] = {};
+  static uint8_t n = 0;
+  uint32_t now = millis();
+  bool down = digitalRead(BOOT_PIN) == LOW;
+  if (down == wasDown || now - changedAt < 30) return;  // unchanged, or contact bounce
+  wasDown = down;
+  changedAt = now;
+  if (!down) return;
+  presses[n++ % 5] = now | 1;
+  if (n < 5) return;
+  uint32_t oldest = presses[n % 5];  // the press 5 back
+  if (now - oldest < 5000) factoryReset();
 }
 
 static bool updateAllowed = false;
@@ -867,6 +943,7 @@ static void setupWeb() {
   server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateChunk);
   server.on("/api/update/check", HTTP_POST, handleUpdateCheck);
   server.on("/api/update/online", HTTP_POST, handleUpdateOnline);
+  server.on("/api/reset", HTTP_POST, handleReset);
   server.onNotFound([] {  // also makes phones open the page when they join our network
     server.sendHeader("Location", apOn ? "http://192.168.4.1/" : "/");
     server.send(302, "text/plain", "");
@@ -945,6 +1022,12 @@ static void serviceWifi() {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // USB serial (C3, S3): plugged into something that does not read it, every line would wait
+  // for it and hold up WiFi, Bluetooth and NMEA 2000. Lines nobody reads are dropped instead.
+  Serial.setTxTimeoutMs(0);
+#endif
+  pinMode(BOOT_PIN, INPUT_PULLUP);
   loadConfig();
   if (cerboManual.length() && cerboIp.fromString(cerboManual)) cerboKnown = true;
 
@@ -1017,6 +1100,7 @@ static void serviceSerial() {
 
 void loop() {
   uint32_t now = millis();
+  if (resetAt && (int32_t)(now - resetAt) > 0) factoryReset();
   if (restartAt && (int32_t)(now - restartAt) > 0) ESP.restart();
 
   serviceWifi();
@@ -1034,6 +1118,7 @@ void loop() {
   serviceDevices();
   serviceN2k();
   serviceSerial();
+  serviceBootButton();
   netupd::service(WiFi.status() == WL_CONNECTED);
 
   static uint32_t scanCheck = 0;

@@ -57,7 +57,7 @@ ol{padding-left:20px;margin:6px 0;font-size:14px;color:var(--dim)}
 <label><span data-t="Cerbo IP address"></span><input id="gx" class="mono" inputmode="decimal" data-tp="Find automatically"></label>
 <p class="err" id="gErr"></p><div class="row"><button class="main" id="gSave" data-t="Save"></button></div></div></details>
 <details><summary>NMEA 2000</summary><div>
-<p class="dim"><span data-t="Also sends the values to the boat's plotter. Needs a CAN board (SN65HVD230) on the ESP:"></span> <span class="mono" id="pins"></span>, 3V3 <span data-t="and"></span> GND.</p>
+<p class="dim"><span data-t="Also sends the values to the boat's plotter. Needs a CAN board on the ESP (TJA1051, or an SN65HVD230 with a genuine chip):"></span> <span class="mono" id="pins"></span>, 3V3 <span data-t="and"></span> GND.</p>
 <label class="chk"><input type="checkbox" id="nOn"> <span data-t="Send on NMEA 2000"></span></label>
 <p class="dim" id="nSt"></p><p class="dim mono" id="nCan" style="font-size:13px"></p>
 <div id="nDiag" hidden><label><span data-t="CAN timing (diagnostics)"></span><select id="nTim"></select></label>
@@ -68,6 +68,9 @@ ol{padding-left:20px;margin:6px 0;font-size:14px;color:var(--dim)}
 <p class="err" id="nuErr"></p><div class="row"><button class="main" id="uNet" hidden></button><button id="uCheck" data-t="Check for update"></button></div>
 <p class="dim" style="margin-top:18px" data-t="Or install from a file:"></p><label><span data-t="Update file (.bin)"></span><input id="bin" type="file" accept=".bin"></label>
 <p class="err" id="uErr"></p><div class="row"><button id="uGo" data-t="Install"></button></div></div></details>
+<details><summary data-t="Factory reset"></summary><div>
+<p class="dim" data-t="Erases the WiFi, the Cerbo address, all devices with their keys and the NMEA 2000 settings. The bridge then opens its own network Victron-Bridge (password victron123) at 192.168.4.1. Without the page: press the BOOT button 5 times within 5 seconds."></p>
+<p class="err" id="rErr"></p><div class="row"><button class="del" id="rGo" data-t="Erase everything"></button></div></div></details>
 </main>
 <dialog id="dlg"><h2 id="dTitle"></h2><p class="dim mono" id="dMac"></p>
 <label id="dMacBox" hidden><span data-t="MAC address"></span><input id="dMacIn" class="mono" autocomplete="off"></label>
@@ -89,7 +92,7 @@ const SV={
 'Network':'Nätverk','Network name':'Nätverkets namn','Password':'Lösenord','Connect':'Anslut','Search again':'Sök igen',
 'The bridge finds the Cerbo by itself. Only type the IP address here if it does not.':'Bryggan hittar Cerbon själv. Skriv IP-adressen här bara om den inte gör det.',
 'Cerbo IP address':'Cerbons IP-adress','Find automatically':'Hitta automatiskt','Save':'Spara',
-"Also sends the values to the boat's plotter. Needs a CAN board (SN65HVD230) on the ESP:":'Skickar även värdena till båtens plotter. Kräver ett CAN-kort (SN65HVD230) på ESP:n:','and':'och',
+"Also sends the values to the boat's plotter. Needs a CAN board on the ESP (TJA1051, or an SN65HVD230 with a genuine chip):":'Skickar även värdena till båtens plotter. Kräver ett CAN-kort på ESP:n (TJA1051, eller SN65HVD230 med äkta krets):','and':'och',
 'Send on NMEA 2000':'Skicka på NMEA 2000','Update the bridge':'Uppdatera bryggan','Update file (.bin)':'Uppdateringsfil (.bin)','Install':'Installera',
 'MAC address':'MAC-adress','Name on the Cerbo':'Namn på Cerbon','Instance on NMEA 2000':'Instans på NMEA 2000',
 'Open the device in VictronConnect.':'Öppna enheten i VictronConnect.','Tap the cog, then ⋮ and Product info.':'Tryck på kugghjulet, sedan ⋮ och Produktinfo.','Turn on Instant readout via Bluetooth.':'Slå på Instant readout via Bluetooth.','Tap Show and copy the encryption key.':'Tryck på Visa och kopiera krypteringsnyckeln.',
@@ -153,7 +156,12 @@ const SV={
 'Battery Status':'Batteristatus','DC Detailed Status':'Likströmskälla','Charger Status':'Laddarstatus',
 'Voltage, current and temperature':'Spänning, ström och temperatur','all devices':'alla enheter','State of charge, time remaining and type of source':'Laddnivå, återstående tid och typ av källa',
 'battery monitor, battery, solar charger, DC-DC and charger':'batterimonitor, batteri, solcellsregulator, DC-DC och laddare','Charge state: off, bulk, absorption, float, equalize or fault':'Laddläge: av, bulk, absorption, float, utjämning eller fel',
-'solar charger, DC-DC and charger':'solcellsregulator, DC-DC och laddare'};
+'solar charger, DC-DC and charger':'solcellsregulator, DC-DC och laddare',
+'Read, but NMEA 2000 does not get through. See Settings, NMEA 2000.':'Avläst, men NMEA 2000 kommer inte fram. Se Inställningar, NMEA 2000.',
+'That pin cannot be used for the CAN board on this ESP.':'Den pinnen går inte att använda för CAN-kortet på den här ESP:n.','Choose two different pins.':'Välj två olika pinnar.',
+'Factory reset':'Fabriksåterställning','Erase everything':'Radera allt','Really erase everything':'Radera allt på riktigt',
+'Erased. The bridge restarts with its own network Victron-Bridge.':'Raderat. Bryggan startar om med sitt eget nät Victron-Bridge.',
+'Erases the WiFi, the Cerbo address, all devices with their keys and the NMEA 2000 settings. The bridge then opens its own network Victron-Bridge (password victron123) at 192.168.4.1. Without the page: press the BOOT button 5 times within 5 seconds.':'Raderar WiFi, Cerbons adress, alla enheter med nycklar och inställningarna för NMEA 2000. Bryggan öppnar sedan sitt eget nät Victron-Bridge (lösenord victron123) på 192.168.4.1. Utan sidan: tryck på BOOT-knappen 5 gånger inom 5 sekunder.'};
 let L='en';try{L=localStorage.getItem('lang')||'en'}catch(e){}if(!/^(en|sv)$/.test(L))L='en';
 const T=(s,...a)=>String((L=='sv'&&SV[s])||s).replace(/\{(\d)\}/g,(m,i)=>a[i]);
 function lang(){document.documentElement.lang=L;$('lang').value=L;document.title=L=='sv'?'Victron WiFi-brygga':'Victron WiFi Bridge';
@@ -176,7 +184,9 @@ function state(x){
  if(x.cerbo=='native')return['ok',T('The Cerbo already reads it itself via Bluetooth')];
  if(x.cerbo=='blocked')return['warn',T('Blocked. The house Cerbo only shows DC-DC.')];
  if(x.cerbo=='error')return['bad',T('The Cerbo could not add the device')];
- return S.cerbo.ok?['dim',T('Sending to the Cerbo …')]:S.n2k.on?['ok',T('Sent on NMEA 2000')]:['warn',T('Read, but the Cerbo is not connected')]}
+ if(S.cerbo.ok)return['dim',T('Sending to the Cerbo …')];
+ const c=S.n2k.can;if(S.n2k.on)return c&&c.txOk&&S.n2k.heard?['ok',T('Sent on NMEA 2000')]:['warn',T('Read, but NMEA 2000 does not get through. See Settings, NMEA 2000.')];
+ return['warn',T('Read, but the Cerbo is not connected')]}
 function draw(){const s=S,w=s.wifi,c=s.cerbo,ok=s.dev.filter(x=>x.age!=null&&x.age<60&&!x.wrongKey).length;
  const set=(i,k,t)=>{$(i).className=k;$(i).textContent=t};
  set('cDev',s.dev.length&&ok==s.dev.length?'ok':'warn',s.dev.length?T('{0} of {1} read',ok,s.dev.length):T('None added'));
@@ -202,7 +212,11 @@ function drawPgn(){const b=S.n2k,P=b.pgn||[];
   const[k,t]=live?['ok',T('Sending now from {0}',who)]:who?b.on?['warn',T('Waiting for the network. Has values from {0}',who)]:['dim',T('Would be sent from {0}',who)]:['dim',T('None of your devices give these values right now')];
   const nm=T(p.name);return`<div class="item"><div><b class="mono">${p.p}</b> <b>${esc(nm)}</b>${nm!=p.en?` <span class="dim" lang="en">${esc(p.en)}</span>`:''}<div style="font-size:14px">${esc(T(p.f))}</div><div class="dim">${esc(T('Comes from: {0}',T(p.from)))}</div><span class="${k}" style="font-size:14px">${esc(t)}</span></div></div>`}).join('');
  $('pgnNote').textContent=(b.on?T('The values are sent about every 1.5 seconds.'):T('NMEA 2000 is off. Turn it on under Settings, NMEA 2000.'))+T(" The network's usual messages about address, product and heartbeat are also sent (60928, 126464, 126993, 126996 and 126998).")}
-async function tick(){try{S=await(await fetch('/api/status')).json();draw();drawPgn()}catch(e){['cDev','cWifi','cGx'].forEach(i=>{$(i).className='bad';$(i).textContent='–'});$('hint').textContent=T('No contact with the bridge.')}}
+// The settings fields are filled from the first answer: saving before it would switch NMEA 2000
+// off or clear the Cerbo address
+let filled=false;function fill(){filled=true;$('gx').value=S.cerbo.manual;$('nOn').checked=S.n2k.on;['gSave','nSave'].forEach(i=>$(i).disabled=false);if(!S.wifi.ok)$('wBox').open=true}
+['gSave','nSave'].forEach(i=>$(i).disabled=true);
+async function tick(){try{S=await(await fetch('/api/status')).json();if(!filled)fill();draw();drawPgn()}catch(e){['cDev','cWifi','cGx'].forEach(i=>{$(i).className='bad';$(i).textContent='–'});$('hint').textContent=T('No contact with the bridge.')}}
 async function post(u,o){const r=await fetch(u,{method:'POST',headers:{'X-Brygga':'1'},body:o instanceof FormData?o:new URLSearchParams(o)});const j=await r.json();if(!r.ok)throw Error(T(j.error||'Something went wrong'));return j}
 async function run(b,e,f){$(e).textContent='';$(b).disabled=true;try{await f()}catch(x){$(e).textContent=x.message=='Failed to fetch'?T('No contact with the bridge.'):x.message}$(b).disabled=false}
 function openAdd(mac,x,ed,key){cur=mac;$('dTitle').textContent=T(ed?'Edit device':'Add device');$('dMac').textContent=cur;$('dMacBox').hidden=!!cur;$('dMacIn').value='';$('dName').value=x.name||'';$('dKey').value=key||'';$('dInstBox').hidden=!S.n2k.on;$('dInst').value=x.inst??S.n2k.next;
@@ -242,9 +256,11 @@ let scanned=false;$('wBox').ontoggle=()=>{if($('wBox').open&&!scanned){scanned=t
 $('wSave').onclick=()=>run('wSave','wErr',async()=>{const s=$('ssid').value=='*'?$('other').value:$('ssid').value;await post('/api/wifi',{ssid:s,pass:$('pass').value});$('wErr').textContent=T('Saved. The bridge restarts. Connect the phone to {0} and open http://victronbridge.local. If the network Victron-Bridge comes back, the password was wrong.',s)});
 $('gSave').onclick=()=>run('gSave','gErr',async()=>{await post('/api/cerbo',{ip:$('gx').value});$('gErr').textContent=T('Saved.')});
 $('nSave').onclick=()=>run('nSave','nErr',async()=>{const o={on:$('nOn').checked?1:0};if(S.n2k.can){o.timing=$('nTim').value;o.lom=$('nLom').checked?1:0}await post('/api/n2k',o);$('nErr').textContent=T('Saved. If it changed, the bridge restarts.')});
+let resetSure=false;$('rGo').onclick=()=>{if(!resetSure){resetSure=true;$('rGo').textContent=T('Really erase everything');return}
+ run('rGo','rErr',async()=>{await post('/api/reset',{sure:1});$('rErr').textContent=T('Erased. The bridge restarts with its own network Victron-Bridge.')})};
 $('uCheck').onclick=()=>run('uCheck','nuErr',async()=>{await post('/api/update/check',{});setTimeout(tick,600)});
 $('uNet').onclick=()=>run('uNet','nuErr',async()=>{await post('/api/update/online',{});setTimeout(tick,600)});
 $('uGo').onclick=()=>run('uGo','uErr',async()=>{const f=$('bin').files[0];if(!f)throw Error(T('Choose a file first.'));$('uErr').textContent=T('Installing …');const d=new FormData();d.append('f',f);await post('/api/update',d);$('uErr').textContent=T('Done. The bridge restarts.')});
 lang();
-tick().then(()=>{if(S){$('gx').value=S.cerbo.manual;$('nOn').checked=S.n2k.on;if(!S.wifi.ok)$('wBox').open=true}});setInterval(tick,2000);
+tick();setInterval(tick,2000);
 </script></body></html>

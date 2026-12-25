@@ -29,6 +29,9 @@ jobs:
         run: |
           g++ -std=c++17 -Ifirmware/src test/test_version.cpp -o /tmp/tv && /tmp/tv
           g++ -std=c++17 -O2 test/test_key_match.cpp firmware/src/key_match.cpp firmware/src/victron_ble.cpp -lcrypto -o /tmp/tk && /tmp/tk
+          git clone -q https://github.com/ttlappalainen/NMEA2000.git /tmp/n2k && git -C /tmp/n2k checkout -q eecaea5
+          L=/tmp/n2k/src; g++ -std=c++17 -O1 -w -I$L -Ifirmware/src test/test_n2k.cpp firmware/src/n2k_map.cpp firmware/src/victron_ble.cpp \
+            $L/N2kMsg.cpp $L/N2kMessages.cpp $L/N2kStream.cpp -o /tmp/tn && /tmp/tn
       - name: Build
         run: |
           pip install -q platformio

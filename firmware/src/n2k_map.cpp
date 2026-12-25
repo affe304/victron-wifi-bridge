@@ -52,8 +52,12 @@ int build(const vble::Decoded& d, uint8_t inst, uint8_t sid, tN2kMsg out[MAX_MSG
 
   tN2kDCType type = N2kDCt_Battery;
   if (is("solarcharger")) type = N2kDCt_SolarCell;
-  else if (is("charger") || is("dcdc") || is("alternator")) type = N2kDCt_Converter;
-  else if (is("dcsource")) type = val(d, "/Settings/MonitorMode") == -8 ? N2kDCt_WindGenerator : N2kDCt_Converter;
+  else if (is("charger") || is("dcdc") || is("alternator") || is("dcsource") || is("fuelcell")) {
+    // A SmartShunt as DC energy meter says what it measures (VE.Direct MON values)
+    double mode = val(d, "/Settings/MonitorMode");
+    type = mode == -9 ? N2kDCt_SolarCell : mode == -8 ? N2kDCt_WindGenerator : mode == -6 ? N2kDCt_Alternator
+                                                                                          : N2kDCt_Converter;
+  }
   else if (!is("battery")) return n;  // loads and inverters: only the voltage and current
 
   double soc = val(d, "/Soc"), left = val(d, "/TimeToGo");

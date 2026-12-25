@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <utility>
 #include "../firmware/src/n2k_map.h"
 #include <N2kTimer.h>
 uint32_t N2kMillis() { return 1; }
@@ -27,6 +28,11 @@ int main() {
   { Pay p; p.put(0,8,5); p.put(16,16,1350); p.put(32,16,84); p.put(64,16,112); p.put(80,9,0x1FF);  // MPPT
     OK(make(1, p, m, 11) == 3); OK(ParseN2kPGN127506(m[1], sid, inst, ty, soc, soh, left, rip, cap) && ty == N2kDCt_SolarCell); OK(ParseN2kPGN127507(m[2], inst, bi, cs, cm, en, ep, eq) && cs == N2kCS_Float); }
   { Pay p; p.put(0,8,9); p.put(24,16,1290); p.put(40,16,350); OK(make(3, p, m, 14) == 1 && m[0].PGN == 127508); }  // inverter
+  // SmartShunt as DC energy meter: the monitor mode decides the source type
+  for (auto mt : {std::pair<int, tN2kDCType>{-9, N2kDCt_SolarCell}, {-8, N2kDCt_WindGenerator}, {-6, N2kDCt_Alternator}, {-1, N2kDCt_Converter}, {-5, N2kDCt_Converter}}) {
+    Pay p; p.put(0,16,mt.first); p.put(16,16,1250); p.put(64,2,3); p.put(66,22,4200);
+    OK(make(13, p, m, 3) == 2); OK(ParseN2kPGN127506(m[1], sid, inst, ty, soc, soh, left, rip, cap) && inst == 3 && ty == mt.second); }
+  { Pay p; p.put(0,16,1); p.put(16,16,1250); p.put(64,2,3); p.put(66,22,4200); OK(make(13, p, m, 3) == 1); }  // a load: voltage and current only
   // every message that can be built is in the table the web page shows
   for (int rt : {1, 2, 3, 4, 5, 8, 10, 13, 15}) for (int st = 0; st < 12; st++) { Pay p; p.put(0, 8, st); p.put(16, 16, 1330); int n = make(rt, p, m, 10);
     for (int i = 0; i < n; i++) OK(n2k::pgnIndex(m[i].PGN) >= 0); }
